@@ -166,6 +166,11 @@ pub fn shot(input: &Input, src: &Source) -> Shot {
             .and_then(|m| m.exif.fnumber.as_ref())
             .and_then(ratio)
             .unwrap_or(0.0) as f32,
+        distance: md
+            .and_then(|m| m.exif.subject_distance.as_ref())
+            .and_then(ratio)
+            .filter(|d| d.is_finite() && *d > 0.0 && *d < 1e6)
+            .unwrap_or(0.0) as f32,
         camera_data,
     }
 }

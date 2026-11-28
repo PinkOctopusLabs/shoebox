@@ -33,6 +33,8 @@ pub struct Shot {
     /// Millimetres, and f-number.
     pub focal: f32,
     pub aperture: f32,
+    /// Focus distance in metres (0: unknown, taken as far away).
+    pub distance: f32,
     pub camera_data: shoebox_decode::nef::LensData,
 }
 
@@ -104,12 +106,31 @@ pub fn find<'a>(
     if let Some(name) = chosen {
         return db.lenses.iter().find(|l| l.model == name);
     }
-    if shot.lens.is_empty() {
-        return None;
+    let cam = camera(db, shot);
+    let name = sanitise(&shot.lens);
+    if !name.is_empty()
+        && let Some(l) = db.find_lenses(cam, name).into_iter().next()
+    {
+        return Some(l);
     }
-    db.find_lenses(camera(db, shot), &shot.lens)
+    // A fixed-lens camera (Lensfun's mounts for those start in lower case):
+    // its own lens, whatever EXIF says, the shortest name as darktable
+    // picks (`reload_defaults` in src/iop/lens.cc).
+    let cam = cam.filter(|c| c.mount.starts_with(|ch: char| ch.is_lowercase()))?;
+    db.find_lenses(Some(cam), "")
         .into_iter()
-        .next()
+        .min_by_key(|l| l.model.len())
+}
+
+/// The EXIF lens name without what Lensfun can't match: an " or …"
+/// alternative or a "(…)" note (darktable's `_lens_sanitize`).
+pub fn sanitise(lens: &str) -> &str {
+    let cut = [" or ", " ("]
+        .iter()
+        .filter_map(|p| lens.find(p))
+        .min()
+        .filter(|&i| i > 0);
+    cut.map_or(lens, |i| &lens[..i]).trim()
 }
 
 /// Lensfun's lenses that fit this shot's camera, by name (for choosing one
@@ -277,7 +298,16 @@ fn model(shot: &Shot, lc: &LensCorrection, width: usize, height: usize) -> Optio
         let (d, t, v) = (
             m.enable_distortion_correction(l),
             lc.chromatic && m.enable_tca_correction(l),
-            m.enable_vignetting_correction(l, shot.aperture, 1000.0),
+            // darktable's default too when EXIF has no distance.
+            m.enable_vignetting_correction(
+                l,
+                shot.aperture,
+                if shot.distance > 0.0 {
+                    shot.distance
+                } else {
+                    1000.0
+                },
+            ),
         );
         (m, d, t, v)
     });

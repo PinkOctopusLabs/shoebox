@@ -16,6 +16,7 @@ fn zf(lens_name: &str, data: LensData) -> Shot {
         lens: lens_name.into(),
         focal: 40.0,
         aperture: 4.0,
+        distance: 0.0,
         camera_data: data,
     }
 }
@@ -202,4 +203,44 @@ fn the_cameras_distortion_comes_first() {
     let (a, b) = (with.at(0.0, 0.0), without.at(0.0, 0.0));
     assert!((a[2] - b[2]).abs() > 0.01, "{a:?} {b:?}");
     assert!(with.source.contains("camera") && with.chromatic);
+}
+
+#[test]
+fn lens_names_tidied_and_fixed_lens_cameras() {
+    assert_eq!(
+        lens::sanitise("Sigma 35mm f/1.4 or Tamron 35mm"),
+        "Sigma 35mm f/1.4"
+    );
+    assert_eq!(
+        lens::sanitise("NIKKOR Z 40mm f/2 (SE)"),
+        "NIKKOR Z 40mm f/2"
+    );
+    assert_eq!(lens::sanitise("(65535)"), "(65535)");
+    assert_eq!(lens::sanitise("NIKKOR Z 40mm f/2"), "NIKKOR Z 40mm f/2");
+    // A name with a note still finds the lens.
+    let db = lens::lensfun().unwrap();
+    let l = lens::find(db, &zf("NIKKOR Z 40mm f/2 (SE)", LensData::default()), None).unwrap();
+    assert_eq!(l.model, "Nikkor Z 40mm f/2");
+    // A fixed-lens camera with no lens name: its own lens.
+    let cam = db
+        .cameras
+        .iter()
+        .find(|c| c.mount.starts_with(|ch: char| ch.is_lowercase()))
+        .unwrap();
+    let shot = Shot {
+        make: cam.maker.clone(),
+        model: cam.model.clone(),
+        focal: 10.0,
+        aperture: 4.0,
+        ..Default::default()
+    };
+    let l = lens::find(db, &shot, None).unwrap();
+    assert!(
+        l.mounts.contains(&cam.mount),
+        "{} on {}",
+        l.model,
+        cam.mount
+    );
+    // An interchangeable-lens camera with no name: nothing guessed.
+    assert!(lens::find(db, &zf("", LensData::default()), None).is_none());
 }

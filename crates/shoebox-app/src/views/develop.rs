@@ -148,6 +148,8 @@ pub struct State {
     pub local: super::local::Tool,
     /// Point Color: picking, the point selected, its reach shown.
     pub points: super::point_colour::Tool,
+    /// Colour grading: the range shown on the wheel, its mask shown.
+    pub grading: super::grading::Tool,
     /// Spot removal: the tool, the spot selected, settings for new ones.
     pub spots: super::spots::Tool,
     /// Smart Lighting's spot: its box shown, and a face search.
@@ -208,6 +210,7 @@ impl State {
             gamut: self.gamut_warning,
             mask,
             point: self.points.selected.filter(|_| self.points.show),
+            range: self.grading.shown(),
             depth: self.lens_blur.show_depth,
         }
     }
@@ -1062,9 +1065,9 @@ pub(super) fn options(app: &ShoeboxApp) -> Options {
 }
 
 /// The original for comparing: no adjustments, but the edit's crop and
-/// rotation (so a split lines up) and raw settings (the same demosaic).
-fn original_settings(doc: &EditDoc) -> Settings {
-    let s = doc.settings();
+/// rotation (so a split lines up), raw settings (the same demosaic) and
+/// lens corrections (framed like the camera's JPEG, which has them too).
+fn original_settings(s: &Settings) -> Settings {
     let mut o = Settings {
         geometry: s.geometry.clone(),
         ..Default::default()
@@ -1072,6 +1075,7 @@ fn original_settings(doc: &EditDoc) -> Settings {
     // Volume deformation is an adjustment, to compare like the rest.
     o.geometry.volume = Default::default();
     o.modules.raw = s.modules.raw.clone();
+    o.modules.lens = s.modules.lens.clone();
     o
 }
 
@@ -1212,7 +1216,7 @@ fn render(app: &mut ShoeboxApp, ctx: &egui::Context, gpu: Option<&eframe::egui_w
         && st.crop.is_none()
         && !st.guided.active
     {
-        let s = original_settings(doc);
+        let s = original_settings(doc.settings());
         let frame = cpu::frame(&ready.meta, &ready.src, &s, &o);
         let key = (
             ready.id,
@@ -2830,6 +2834,22 @@ mod tests {
         assert_eq!(super::fine(4.95, 40.0, -5.0..=5.0, 200.0, 2), 5.0);
         // Kelvin shown whole moves in tenths.
         assert_eq!(super::fine(5000.0, 1.0, 2000.0..=12000.0, 200.0, 0), 5005.0);
+    }
+
+    /// The original keeps the edit's lens corrections, crop and raw
+    /// settings, so a split lines up with the edit (and the camera's JPEG),
+    /// but none of its adjustments.
+    #[test]
+    fn original_keeps_lens_corrections() {
+        let mut s = shoebox_develop::edit::Settings::default();
+        s.modules.lens.enabled = true;
+        s.modules.lens.distortion = 80.0;
+        s.modules.exposure.ev = 0.85;
+        s.geometry.volume.amount = 50.0;
+        let o = super::original_settings(&s);
+        assert_eq!(o.modules.lens, s.modules.lens);
+        assert_eq!(o.modules.exposure, Default::default());
+        assert_eq!(o.geometry.volume, Default::default());
     }
 
     #[test]

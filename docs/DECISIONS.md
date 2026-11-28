@@ -1157,7 +1157,8 @@ hashes, embeddings, faces).
 - **Before and after**: Edited / Original / Split over the photo, `\`
   flicking to the original and back, Y for the split (original left of a
   divider to drag, the edit right of it). The original keeps the edit's
-  crop, rotation and raw settings so the halves line up; both renders
+  crop, rotation and raw settings (and, from 2026-10-30, lens
+  corrections) so the halves line up; both renders
   share the GPU pipe and the uploaded image. Editing while the original
   shows goes back to the edit; a split stays, to watch the change.
 - **Every still image is editable**, not only raw files. A finished image
@@ -2173,6 +2174,32 @@ below). Existing Linux branches stay. To come back to with Linux:
   Global; a range with something set shows in bold), drawn in Oklab's
   hues as the grading uses them; drag for hue and saturation,
   double-click to clear; sliders for exact values.
+
+**Revised 2026-11-07** (against darktable's color balance rgb):
+
+- **Range masks are darktable's** (`opacity_masks`, src/iop/colorbalancergb.c
+  at 68ebd94), on Oklab lightness rather than `Y^0.41`: shadows and
+  highlights logistic curves either side of a fulcrum (middle grey, Oklab
+  0.569; Balance moves it ±0.2), midtones a Gaussian bump there. The old
+  ranges ((1 − x)^k, x^k, midtones the rest) left midtones nothing at
+  Blending 100 and never more than 0.75, and spread midtones far into the
+  shadows. Blending 0 / 50 / 100 is darktable's fall-off 8 / 4 / 2; at the
+  fulcrum all three ranges are 0.5 at any blending.
+- **Tints stay offsets scaled by lightness:** in Oklab a fixed chromaticity
+  has a, b ∝ L, so this is the same constant chromaticity shift as
+  darktable's multiplicative gain, and black stays black.
+- **0° is red:** wheel hues are Oklab's plus 29.23° (sRGB red's Oklab hue),
+  wheel drawn to match.
+- **Gamut held:** where grading would take a linear Rec.2020 channel below
+  zero (or below the pixel's own lowest, if it was already out), chroma is
+  reduced at constant lightness and hue, 16 bisection steps in both pipes.
+- **Show range** greys what the selected range doesn't reach (Point
+  Color's grey-out, `Frame::grade_view`); works before any wheel is set.
+  **Shift-drag** moves the wheel's point by a tenth of the pointer's move,
+  in tenths.
+- **Old grades re-render** with the new masks and hues turned by 29°, no
+  process version bump: Shoebox has one user, so EDITING-SPEC's process
+  version rule is waived here.
 
 ## Effects: vignette and grain (2026-10-22)
 
@@ -4683,3 +4710,52 @@ their sidecars have dates (iCloud Photos sync writes Photos' date there).
 - Find dates stays on `_undated/`: what's left undated in year folders is
   mostly Photos' renders of edits synced before they were given their
   original's date, which the next iCloud Photos sync fills in.
+
+## Before and after: the original keeps lens corrections (2026-10-30)
+Reported: on a NIKKOR Z 24-70mm f/2.8 S frame at 57 mm, Develop's edit
+looked zoomed against the camera's JPEG. Measured on the app's own split
+(a screenshot, fitted by scale): the Edited half frames like the camera's
+JPEG (scale 1.0000), and the Original half is 2.75% wider, the raw without
+the distortion correction the camera, its embedded preview and other raw
+viewers all apply.
+- **The original now keeps the edit's lens corrections** (distortion,
+  vignetting, chromatic aberration, the lens chosen), as it keeps the crop,
+  rotation and raw settings, so a split lines up and shows only the
+  adjustments. Volume deformation stays out: it's an adjustment.
+- The 2026-10-21 entry ("Lens corrections: the camera's distortion,
+  confirmed") holds at 41 and 57 mm; at 24 and 28.5 mm the NEF's
+  coefficients don't match the camera's JPEG (OPEN-ITEMS, Bugs).
+
+## Lens corrections and Auto, after darktable (2026-11-07)
+Reviewed against darktable's lens module (src/iop/lens.cc and exposure.c,
+commit 68ebd94).
+- **Full-size renders read the source Catmull–Rom**, each channel held
+  within its four nearest texels (`Frame::sharp`; `cpu::sample_sharp`, as
+  `merge::align`'s warp): exports, 100% regions and `cpu::render`. The fill
+  zoom alone puts every pixel between texels, where bilinear blurs most.
+  The GPU's live proxy stays bilinear. **Conflict with EDITING-SPEC**
+  ("Lanczos-3 for 100% zoom and export"): Catmull–Rom instead, darktable's
+  default warp interpolator, at 16 taps (48 with chromatic aberration's
+  per-channel reads, each mixing the local adjustments' images) against
+  Lanczos-3's 36 (108); about +20% render time on a 14 MP frame
+  (310 → 380 ms). The rotated synthetic golden was re-blessed (mean ΔE
+  0.04, max 5.5 at hard edges).
+- **Auto measures with lens corrections on** (`auto::measure`), through
+  the lens grid and its fill zoom: their vignetting gain brightens the
+  corners Auto then turns it on for, so the highlights it exposes for are
+  the ones shown.
+- **Focus distance** (EXIF SubjectDistance, read from the file as Develop
+  prepares it, `shoebox_core::exif::focus_distance`; rawler's for
+  panorama frames) goes to Lensfun's vignetting; 1000 m when unknown, as
+  darktable.
+- **Lens names** lose an " or …" alternative and a " (…)" note before
+  matching (darktable's `_lens_sanitize`), and a fixed-lens camera
+  (Lensfun mount in lower case) gets its own lens, the shortest name, when
+  EXIF names none or one that doesn't match.
+- **Exposure bias: unchanged.** darktable's "compensate exposure bias"
+  undoes the camera's (a −1 EV shot brightened by 1 EV). Auto already
+  exposes for the highlights whatever the bias, nudged halfway to the
+  camera JPEG, which keeps half the photographer's intent.
+- **Embedded corrections:** darktable prefers them for Sony, Fuji and DNG
+  (opcodes) files; Shoebox reads Nikon's only (which darktable doesn't).
+  DNG opcodes for iPhone files are next (OPEN-ITEMS).

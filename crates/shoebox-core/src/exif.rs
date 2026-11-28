@@ -113,6 +113,22 @@ fn gps(e: &exif::Exif) -> Option<(f64, f64)> {
     valid.then_some((lat, lon))
 }
 
+/// The focus distance in metres (EXIF SubjectDistance), when the file
+/// records a finite one (lens corrections' vignetting can depend on it).
+pub fn focus_distance(data: &[u8]) -> Option<f64> {
+    let e = exif::Reader::new()
+        .read_from_container(&mut Cursor::new(data))
+        .ok()?;
+    match &e.get_field(Tag::SubjectDistance, In::PRIMARY)?.value {
+        // 0xFFFFFFFF is infinity, 0 unknown.
+        Value::Rational(v) => v
+            .first()
+            .filter(|r| r.denom != 0 && r.num != u32::MAX && r.num != 0)
+            .map(|r| r.to_f64()),
+        _ => None,
+    }
+}
+
 /// Read EXIF; files without EXIF (such as carved previews) give all `None`.
 pub fn read(data: &[u8]) -> ExifInfo {
     let parsed = exif::Reader::new().read_from_container(&mut Cursor::new(data));

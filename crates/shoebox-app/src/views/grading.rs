@@ -1,9 +1,12 @@
 //! Develop's colour grading (EDITING-SPEC, module 10): one wheel at a time
 //! for shadows, midtones, highlights or the whole photo (drag for hue and
-//! saturation; double-click clears it), its luminance, and how the ranges
-//! blend and balance (`shoebox_develop::cpu::look::Grading`).
+//! saturation, Shift-drag for fine moves; double-click clears it), its
+//! luminance, and how the ranges blend and balance
+//! (`shoebox_develop::cpu::look::Grading`). Show greys what the range
+//! doesn't reach.
 
 use eframe::egui::{self, Color32, Pos2, Sense, Stroke, vec2};
+use shoebox_develop::cpu::look::GRADING_RED;
 use shoebox_develop::edit::{ColourGrading, Wheel};
 
 use super::develop::{edit, slider};
@@ -15,6 +18,34 @@ const RANGES: [(&str, &str); 4] = [
     ("Highlights", "cg-h"),
     ("Global", "cg-g"),
 ];
+
+/// The section's state.
+#[derive(Debug, Clone, Copy)]
+pub struct Tool {
+    /// The wheel shown: shadows, midtones, highlights, global.
+    pub range: usize,
+    /// Grey what the range doesn't reach.
+    pub show: bool,
+}
+
+impl Default for Tool {
+    fn default() -> Self {
+        Self {
+            range: 1,
+            show: false,
+        }
+    }
+}
+
+impl Tool {
+    /// The range whose mask is shown (never Global: it's everywhere).
+    pub fn shown(&self) -> Option<usize> {
+        (self.show && self.range < 3).then_some(self.range)
+    }
+}
+
+/// Shift-drag moves the wheel's point this much of the pointer's move.
+const FINE: f32 = 0.1;
 
 fn wheel_mut(g: &mut ColourGrading, i: usize) -> &mut Wheel {
     match i {
@@ -60,8 +91,7 @@ fn oklab(l: f32, a: f32, b: f32) -> Color32 {
 pub fn section(app: &mut ShoeboxApp, ui: &mut egui::Ui, g: &ColourGrading) {
     let changed = *g != ColourGrading::default();
     let reset = super::look::section(ui, "Colour grading", changed, false, |ui| {
-        let id = ui.make_persistent_id("grading-range");
-        let mut range: usize = ui.data(|d| d.get_temp(id)).unwrap_or(1);
+        let mut range = app.develop.grading.range.min(3);
         ui.horizontal(|ui| {
             for (i, (name, _)) in RANGES.iter().enumerate() {
                 let w = wheel(g, i);
@@ -74,7 +104,7 @@ pub fn section(app: &mut ShoeboxApp, ui: &mut egui::Ui, g: &ColourGrading) {
                 }
             }
         });
-        ui.data_mut(|d| d.insert_temp(id, range));
+        app.develop.grading.range = range;
         let w = wheel(g, range);
         let (name, key) = RANGES[range];
         if let Some(nw) = draw_wheel(ui, w) {
@@ -114,6 +144,10 @@ pub fn section(app: &mut ShoeboxApp, ui: &mut egui::Ui, g: &ColourGrading) {
                     });
                 }
             });
+        let mut show = app.develop.grading.show;
+        ui.add_enabled(range < 3, egui::Checkbox::new(&mut show, "Show range"))
+            .on_hover_text("Grey out what this range doesn't reach");
+        app.develop.grading.show = show;
     });
     if reset {
         edit(app, "cg", "Reset colour grading".into(), |s| {
@@ -122,9 +156,10 @@ pub fn section(app: &mut ShoeboxApp, ui: &mut egui::Ui, g: &ColourGrading) {
     }
 }
 
-/// The wheel: hue round it (Oklab's, as the grading uses), saturation
-/// out from the middle. Returns the wheel moved to where it's dragged or
-/// clicked; a double-click takes its colour away.
+/// The wheel: hue round it (Oklab's, as the grading uses, turned so 0° is
+/// red), saturation out from the middle. Returns the wheel moved to where
+/// it's dragged or clicked, or by a tenth of the drag with Shift held; a
+/// double-click takes its colour away.
 fn draw_wheel(ui: &mut egui::Ui, w: Wheel) -> Option<Wheel> {
     let d = ui.available_width().clamp(120.0, 180.0);
     let (rect, resp) =
@@ -139,7 +174,8 @@ fn draw_wheel(ui: &mut egui::Ui, w: Wheel) -> Option<Wheel> {
     for i in 0..=n {
         let t = i as f32 / n as f32 * std::f32::consts::TAU;
         let at = c + vec2(t.cos(), -t.sin()) * r;
-        mesh.colored_vertex(at, oklab(0.72, 0.13 * t.cos(), 0.13 * t.sin()));
+        let h = t + GRADING_RED.to_radians();
+        mesh.colored_vertex(at, oklab(0.72, 0.13 * h.cos(), 0.13 * h.sin()));
         if i > 0 {
             mesh.add_triangle(0, i as u32, i as u32 + 1);
         }
@@ -161,12 +197,24 @@ fn draw_wheel(ui: &mut egui::Ui, w: Wheel) -> Option<Wheel> {
             ..w
         });
     }
-    if (resp.dragged() || resp.clicked())
-        && let Some(p) = resp.interact_pointer_pos()
-    {
+    let fine = ui.input(|i| i.modifiers.shift);
+    let to = if fine {
+        // From where the point is, by a fraction of the move.
+        resp.dragged()
+            .then(|| at + resp.drag_delta() * FINE)
+            .filter(|_| resp.drag_delta() != egui::Vec2::ZERO)
+    } else if resp.dragged() || resp.clicked() {
+        resp.interact_pointer_pos()
+    } else {
+        None
+    };
+    if let Some(p) = to {
         let v = p - c;
-        let sat = (v.length() / r * 100.0).clamp(0.0, 100.0).round();
-        let hue = (-v.y).atan2(v.x).to_degrees().rem_euclid(360.0).round();
+        // Whole numbers, or tenths for fine moves (else they'd round away).
+        let step = if fine { 10.0 } else { 1.0 };
+        let round = |x: f32| (x * step).round() / step;
+        let sat = round((v.length() / r * 100.0).clamp(0.0, 100.0));
+        let hue = round((-v.y).atan2(v.x).to_degrees().rem_euclid(360.0)).rem_euclid(360.0);
         let nw = Wheel {
             hue: f64::from(hue),
             saturation: f64::from(sat),

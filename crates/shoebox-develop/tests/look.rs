@@ -204,14 +204,14 @@ fn point_colour_moves_the_picked_colour_only() {
     };
     let lk = pick(point.clone());
     assert!(lk.active);
-    let (red, w) = look_point(&lk, RED, Some(0));
+    let (red, w) = look_point(&lk, RED, Some(0), None);
     assert!((w - 1.0).abs() < 1e-6, "full on the picked colour: {w}");
     let [_, c2, h2] = oklch(&plain, red);
     assert!((h2 - h - 15.0).abs() < 0.5, "hue turned 15°: {h} → {h2}");
     assert!((c2 / c - 0.5).abs() < 0.02, "half the chroma: {c} → {c2}");
     // A blue and a grey are left as they were.
     for other in [BLUE, GREY] {
-        let (out, w) = look_point(&lk, other, Some(0));
+        let (out, w) = look_point(&lk, other, Some(0), None);
         assert_eq!(w, 0.0);
         assert!(close(out, other, 1e-5), "{other:?} → {out:?}");
     }
@@ -231,12 +231,12 @@ fn point_colour_moves_the_picked_colour_only() {
         hue_range: 0.0,
         ..point.clone()
     });
-    assert_eq!(look_point(&narrow, near, Some(0)).1, 0.0);
+    assert_eq!(look_point(&narrow, near, Some(0), None).1, 0.0);
     let wide = pick(ColourPoint {
         hue_range: 100.0,
         ..point
     });
-    assert!(look_point(&wide, near, Some(0)).1 > 0.99);
+    assert!(look_point(&wide, near, Some(0), None).1 > 0.99);
 }
 
 #[test]
@@ -270,7 +270,8 @@ fn colour_grading_tints_by_range_and_leaves_black_black() {
         (c, h)
     };
     let (c, h) = hue_chroma(look_pixel(&blue_shadows, dark));
-    assert!(c > 0.01 && (h - 264.0).abs() < 5.0, "shadows blue: {c} {h}");
+    let want = (264.0 + shoebox_develop::cpu::look::GRADING_RED) % 360.0;
+    assert!(c > 0.01 && (h - want).abs() < 5.0, "shadows blue: {c} {h}");
     let (c, _) = hue_chroma(look_pixel(&blue_shadows, bright));
     assert!(c < 0.01, "highlights left alone: {c}");
     assert!(
@@ -288,4 +289,103 @@ fn colour_grading_tints_by_range_and_leaves_black_black() {
     });
     assert!(look_pixel(&lift, bright)[1] > bright[1] * 1.3);
     assert!((look_pixel(&lift, dark)[1] / dark[1] - 1.0).abs() < 0.1);
+}
+
+#[test]
+fn colour_grading_wheels_start_at_red() {
+    use shoebox_develop::cpu::look::{Grading, oklch};
+    use shoebox_develop::edit::{ColourGrading, Wheel};
+    let plain = look(Colour::default());
+    let g = Grading::new(&ColourGrading {
+        global: Wheel {
+            hue: 0.0,
+            saturation: 100.0,
+            luminance: 0.0,
+        },
+        ..Default::default()
+    });
+    // sRGB's red, in the stage's linear Rec.2020.
+    let to_rec = colour::mul(
+        &colour::xyz_to_rgb(&colour::REC2020, colour::D65),
+        &colour::rgb_to_xyz(&colour::SRGB, colour::D65),
+    );
+    let red = oklch(
+        &plain,
+        colour::mulv(&to_rec, [1.0, 0.0, 0.0]).map(|v| v as f32),
+    )[2];
+    let h = g.wheels[3][1].atan2(g.wheels[3][0]).to_degrees();
+    assert!((h - red).abs() < 0.5, "0° is red: {h} vs {red}");
+}
+
+#[test]
+fn colour_grading_masks_keep_every_range_at_any_blending() {
+    use shoebox_develop::cpu::look::Grading;
+    use shoebox_develop::edit::ColourGrading;
+    for blending in [0.0, 50.0, 100.0] {
+        let g = Grading::new(&ColourGrading {
+            blending,
+            ..Default::default()
+        });
+        let [s, m, h] = g.masks(g.fulcrum);
+        // At the fulcrum: half shadows, half highlights, midtones at their
+        // peak (darktable's 0.5), whatever the blending.
+        assert!(
+            (s - 0.5).abs() < 1e-4 && (h - 0.5).abs() < 1e-4,
+            "{blending}"
+        );
+        assert!((m - 0.5).abs() < 1e-4, "midtones at {blending}: {m}");
+        // Shadows dominate the dark end, highlights the bright one.
+        let dark = g.masks(0.05);
+        let bright = g.masks(0.98);
+        assert!(dark[0] > 0.75 && dark[1] < 0.2, "{blending}: {dark:?}");
+        assert!(
+            bright[2] > 0.75 && bright[1] < 0.2,
+            "{blending}: {bright:?}"
+        );
+        // Monotonic shadows and highlights.
+        let mut last = g.masks(0.0);
+        for i in 1..=100 {
+            let now = g.masks(i as f32 / 100.0);
+            assert!(now[0] <= last[0] + 1e-6 && now[2] >= last[2] - 1e-6);
+            last = now;
+        }
+    }
+    // More blending widens the midtones.
+    let wide = Grading::new(&ColourGrading {
+        blending: 100.0,
+        ..Default::default()
+    });
+    let narrow = Grading::new(&ColourGrading {
+        blending: 0.0,
+        ..Default::default()
+    });
+    assert!(wide.masks(0.35)[1] > narrow.masks(0.35)[1]);
+    // Balance moves the fulcrum.
+    let up = Grading::new(&ColourGrading {
+        balance: 100.0,
+        ..Default::default()
+    });
+    assert!(up.fulcrum > Grading::default().fulcrum);
+}
+
+#[test]
+fn colour_grading_stays_in_gamut() {
+    use shoebox_develop::edit::{ColourGrading, Wheel};
+    let full = |hue| Wheel {
+        hue,
+        saturation: 100.0,
+        luminance: 0.0,
+    };
+    let g = look(Colour::default()).with_grading(&ColourGrading {
+        shadows: full(180.0),
+        midtones: full(180.0),
+        highlights: full(180.0),
+        global: full(180.0),
+        ..Default::default()
+    });
+    // A saturated red pushed hard towards cyan, and a plain grey.
+    for p in [[0.6f32, 0.002, 0.002], [0.05, 0.05, 0.05], [0.9, 0.9, 0.9]] {
+        let out = look_pixel(&g, p);
+        assert!(out.iter().all(|&v| v >= -1e-5), "{p:?} → {out:?}");
+    }
 }

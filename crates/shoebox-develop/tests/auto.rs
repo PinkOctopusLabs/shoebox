@@ -136,3 +136,35 @@ fn measurements() {
     );
     assert!(h > 0.4 && c < 0.15, "{h} {c}");
 }
+
+/// Auto measures with lens corrections on: a lens that vignettes strongly
+/// brightens the corners it then corrects, so the highlights need less
+/// exposure than the uncorrected frame suggests.
+#[test]
+fn measured_through_the_lens_correction() {
+    use std::sync::Arc;
+    let (w, h) = (300usize, 200usize);
+    // Bright corners, dim middle: the corrections lift the corners further.
+    let mut img = Rgb::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let r = ((x as f32 - 150.0).hypot(y as f32 - 100.0)) / 180.0;
+            let v = 0.02 + 0.2 * r * r;
+            img.data[(y * w + x) * 3..][..3].copy_from_slice(&[v; 3]);
+        }
+    }
+    let plain = Demosaiced::new(img.clone(), [1.0; 3], Referred::Display);
+    let shot = shoebox_develop::lens::Shot {
+        make: "Test".into(),
+        model: "Test".into(),
+        camera_data: shoebox_decode::nef::LensData {
+            distortion: None,
+            vignette: Some([1.0, 0.0, 0.0]),
+        },
+        ..Default::default()
+    };
+    let lensed = Demosaiced::new(img, [1.0; 3], Referred::Display).with_lens(Some(Arc::new(shot)));
+    let a = measure(&raw(), &plain, None).highlights_ev;
+    let b = measure(&raw(), &lensed, None).highlights_ev;
+    assert!(b < a - 0.3, "with the lens {b}, without {a}");
+}

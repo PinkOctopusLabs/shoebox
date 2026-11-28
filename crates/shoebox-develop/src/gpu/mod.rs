@@ -1450,7 +1450,8 @@ fn params(f: &Frame, src: &Source, display: bool) -> Vec<f32> {
     v.extend([l.point_count as f32, shown_point, 0.0, 0.0]);
     v.extend([lc.smart, lc.smart_bias, 0.0, 0.0]);
     let g = &l.grading;
-    v.extend([flag(g.on), g.pivot, g.power, 0.0]);
+    let shown_range = f.grade_view.map_or(0.0, |k| (k + 1) as f32);
+    v.extend([flag(g.on), g.fulcrum, g.weight, shown_range]);
     for w in g.wheels {
         v.extend([w[0], w[1], w[2], 0.0]);
     }

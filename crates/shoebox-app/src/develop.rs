@@ -45,6 +45,8 @@ pub fn shot(photo: &shoebox_core::catalog::Photo) -> Option<Arc<Shot>> {
         lens: x.lens.clone().unwrap_or_default(),
         focal: x.focal.unwrap_or(0.0) as f32,
         aperture: x.fnumber.unwrap_or(0.0) as f32,
+        // Read from the file as it's prepared (with its lens data).
+        distance: 0.0,
         camera_data: Default::default(),
     }))
 }
@@ -152,6 +154,8 @@ pub struct Overlays {
     pub mask: Option<(usize, bool)>,
     /// A Point Color point's reach shown (its index).
     pub point: Option<usize>,
+    /// Colour grading's range shown (0 shadows, 1 midtones, 2 highlights).
+    pub range: Option<usize>,
     /// Lens Blur's depth map shown.
     pub depth: bool,
 }
@@ -166,6 +170,9 @@ impl Overlays {
             Some((at, only))
         });
         f.point_view = self.point.filter(|&k| k < f.look.point_count);
+        f.grade_view = self.range.filter(|_| f.point_view.is_none());
+        // Shown even before any wheel is set.
+        f.look.active |= f.grade_view.is_some();
         f.depth_view = self.depth;
     }
 
@@ -767,6 +774,8 @@ fn worker(
                 };
                 let mut frame = cpu::frame(&f.meta, &f.src, &job.settings, &o);
                 job.overlays.apply(&mut frame);
+                // A 100% region: sharper resampling than the live proxy's.
+                frame.sharp = true;
                 let size = (frame.width, frame.height);
                 let frame = frame.region(job.region);
                 let x = job.region[0].min(size.0.saturating_sub(1));
@@ -945,6 +954,7 @@ fn prepare(
     let lens = r.lens.as_ref().map(|shot| {
         Arc::new(Shot {
             camera_data: shoebox_decode::nef::lens_data(&bytes),
+            distance: shoebox_core::exif::focus_distance(&bytes).unwrap_or(0.0) as f32,
             ..(**shot).clone()
         })
     });
@@ -1432,7 +1442,8 @@ fn export_item(
                             o.orientation,
                         )?
                     } else {
-                        let frame = cpu::frame(&ready.meta, &ready.src, &item.settings, &o);
+                        let mut frame = cpu::frame(&ready.meta, &ready.src, &item.settings, &o);
+                        frame.sharp = true;
                         let img = cpu::apply_from(&ready.src, &item.settings, &frame, true);
                         let img = shoebox_develop::export::finish(&img, preset, watermark_font())?;
                         shoebox_develop::export::encode(&img, preset)?

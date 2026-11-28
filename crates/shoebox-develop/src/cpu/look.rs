@@ -78,22 +78,41 @@ pub struct Look {
 
 /// Colour grading's numbers: each wheel's Oklab offset (a, b, per unit
 /// of lightness) and lightness gain, for shadows, midtones, highlights and
-/// global; the ranges' split.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// global; the ranges' masks.
+///
+/// The masks are darktable's color balance rgb's (`opacity_masks` in
+/// src/iop/colorbalancergb.c, darktable commit 68ebd94, GPL-3.0-or-later),
+/// on Oklab lightness instead of `Y^0.41`: shadows and highlights are
+/// logistic curves either side of the fulcrum (middle grey), midtones a
+/// Gaussian bump there, so no range ever vanishes.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grading {
     pub on: bool,
     pub wheels: [[f32; 3]; 4],
-    /// Lightness is raised to this so the balance point lands at 0.5.
-    pub pivot: f32,
-    /// The ranges' falloff power: lower overlaps more.
-    pub power: f32,
+    /// Where shadows hand over to highlights, in Oklab lightness: middle
+    /// grey, moved by Balance.
+    pub fulcrum: f32,
+    /// The shadows' and highlights' fall-off: higher overlaps less.
+    pub weight: f32,
+}
+
+/// Oklab's hue of sRGB red: the wheels' 0°, as other editors have it.
+pub const GRADING_RED: f32 = 29.23;
+
+/// Oklab lightness of middle grey (18.45% linear).
+const MIDDLE_GREY_L: f32 = 0.569;
+
+impl Default for Grading {
+    fn default() -> Self {
+        Self::new(&crate::edit::ColourGrading::default())
+    }
 }
 
 impl Grading {
     pub fn new(g: &crate::edit::ColourGrading) -> Self {
         let wheel = |w: &crate::edit::Wheel| {
             let c = (w.saturation.clamp(0.0, 100.0) / 100.0 * 0.12) as f32;
-            let h = (w.hue as f32).to_radians();
+            let h = (w.hue as f32 + GRADING_RED).to_radians();
             [
                 c * h.cos(),
                 c * h.sin(),
@@ -107,27 +126,39 @@ impl Grading {
             wheel(&g.global),
         ];
         let on = wheels.iter().flatten().any(|&v| v != 0.0);
-        // Balance moves where shadows end and highlights begin (Oklab
-        // lightness 0.3–0.7).
-        let at = (0.5 + 0.2 * (g.balance.clamp(-100.0, 100.0) / 100.0)) as f32;
-        let pivot = 0.5f32.ln() / at.ln();
+        // Balance moves the fulcrum 0.2 of lightness either way.
+        let fulcrum = MIDDLE_GREY_L + 0.2 * (g.balance.clamp(-100.0, 100.0) / 100.0) as f32;
+        // Blending 0, 50, 100: darktable's fall-offs 8 (its sharpest), 4
+        // (its default) and 2 (its widest).
         let blending = (g.blending.clamp(0.0, 100.0) / 100.0) as f32;
         Self {
             on,
             wheels,
-            pivot,
-            power: 1.0 + 2.0 * (1.0 - blending),
+            fulcrum,
+            weight: 8.0 * 4f32.powf(-blending),
         }
+    }
+
+    /// How much shadows, midtones and highlights apply at lightness `l`.
+    pub fn masks(&self, l: f32) -> [f32; 3] {
+        let f = self.fulcrum;
+        let off = l.clamp(0.0, 1.0) - f;
+        let n = off / f;
+        let w = self.weight;
+        let shadows = 1.0 / (1.0 + (n * w).exp());
+        let highlights = 1.0 / (1.0 + (-n * w).exp());
+        // darktable's: s²h²/(s² + h²), with s = h = w.
+        let mid_w = w * w / 2.0;
+        let (sc, hc) = (1.0 - shadows, 1.0 - highlights);
+        let midtones = (-off * off * mid_w / 4.0).exp() * sc * sc * hc * hc * 8.0;
+        [shadows, midtones, highlights]
     }
 }
 
 /// Colour grading on Oklab lightness and a, b.
 pub fn grade(g: &Grading, lab: [f32; 3]) -> [f32; 3] {
     let [l, mut a, mut b] = lab;
-    let x = l.clamp(0.0, 1.0).powf(g.pivot);
-    let ws = (1.0 - x).powf(g.power);
-    let wh = x.powf(g.power);
-    let wm = (1.0 - ws - wh).max(0.0);
+    let [ws, wm, wh] = g.masks(l);
     let mut gain = 0.0;
     for (w, wheel) in [ws, wm, wh, 1.0].into_iter().zip(&g.wheels) {
         a += w * wheel[0] * l.max(0.0);
@@ -135,6 +166,34 @@ pub fn grade(g: &Grading, lab: [f32; 3]) -> [f32; 3] {
         gain += w * wheel[2];
     }
     [l * (1.0 + gain).max(0.0), a, b]
+}
+
+/// Steps of [`gamut_hold`]'s bisection.
+pub const GAMUT_STEPS: usize = 16;
+
+/// The graded pixel back in linear Rec.2020, its chroma reduced (lightness
+/// and hue kept) where grading would push a channel below `floor` (0, or
+/// the pixel's own lowest channel when it was already out).
+fn gamut_hold(l: &Look, lab: [f32; 3], floor: f32) -> [f32; 3] {
+    let rgb = |k: f32| {
+        let lms = mul3(&LAB_TO_LMS, [lab[0], lab[1] * k, lab[2] * k]).map(|v| v * v * v);
+        mul3(&l.from_lms, lms)
+    };
+    let low = |p: [f32; 3]| p[0].min(p[1]).min(p[2]);
+    let out = rgb(1.0);
+    if low(out) >= floor {
+        return out;
+    }
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..GAMUT_STEPS {
+        let mid = 0.5 * (lo + hi);
+        if low(rgb(mid)) >= floor {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    rgb(lo)
 }
 
 /// One Point Color point's numbers, in Oklab.
@@ -363,12 +422,18 @@ fn band(values: &[f32; 8], (i, j, t): (usize, usize, f32)) -> f32 {
 
 /// The colour stage for one linear Rec.2020 pixel.
 pub fn look_pixel(l: &Look, p: [f32; 3]) -> [f32; 3] {
-    look_point(l, p, None).0
+    look_point(l, p, None, None).0
 }
 
-/// [`look_pixel`], and how much Point Color's point `shown` applied there
-/// (0 when none is asked for).
-pub fn look_point(l: &Look, p: [f32; 3], shown: Option<usize>) -> ([f32; 3], f32) {
+/// [`look_pixel`], and how much Point Color's point `shown` applied there,
+/// or colour grading's range `range` (0 shadows, 1 midtones, 2
+/// highlights) would (0 when neither is asked for).
+pub fn look_point(
+    l: &Look,
+    p: [f32; 3],
+    shown: Option<usize>,
+    range: Option<usize>,
+) -> ([f32; 3], f32) {
     if !l.active {
         return (p, 0.0);
     }
@@ -431,12 +496,17 @@ pub fn look_point(l: &Look, p: [f32; 3], shown: Option<usize>) -> ([f32; 3], f32
         let mix = band(&l.mix, bands(h.rem_euclid(360.0)));
         out = [y * (mix * 1.5 * smoothstep(0.0, 0.15, rel)).exp2(); 3];
     }
-    if l.grading.on {
+    if l.grading.on || range.is_some() {
         // After black and white, so grading can tone a monochrome photo.
         let lms = mul3(&l.to_lms, out).map(cbrt);
-        let lab = grade(&l.grading, mul3(&LMS_TO_LAB, lms));
-        let lms = mul3(&LAB_TO_LMS, lab).map(|v| v * v * v);
-        out = mul3(&l.from_lms, lms);
+        let lab = mul3(&LMS_TO_LAB, lms);
+        if let Some(r) = range {
+            seen = l.grading.masks(lab[0]).get(r).copied().unwrap_or(1.0);
+        }
+        if l.grading.on {
+            let floor = out[0].min(out[1]).min(out[2]).min(0.0);
+            out = gamut_hold(l, grade(&l.grading, lab), floor);
+        }
     }
     (out, seen)
 }

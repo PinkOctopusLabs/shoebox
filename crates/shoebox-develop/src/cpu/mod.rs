@@ -682,6 +682,9 @@ pub struct Frame {
     pub mask_view: Option<(usize, bool)>,
     /// Point Color's point shown: what it reaches in colour, the rest grey.
     pub point_view: Option<usize>,
+    /// Colour grading's range shown (0 shadows, 1 midtones, 2
+    /// highlights): where it applies in colour, the rest grey.
+    pub grade_view: Option<usize>,
     /// Vignette and grain (see [`effects`]).
     pub effects: effects::Effects,
     /// Lens Blur (see [`lens_blur`]): None when it's off or the depth map
@@ -689,6 +692,11 @@ pub struct Frame {
     pub lens_blur: Option<lens_blur::Stage>,
     /// Lens Blur's depth map shown instead of the photo.
     pub depth_view: bool,
+    /// Read the source Catmull–Rom (held within the four nearest texels)
+    /// instead of bilinearly: full-size renders (exports, 100% regions),
+    /// where bilinear's blur at fractional positions shows. The GPU's live
+    /// proxy stays bilinear.
+    pub sharp: bool,
 }
 
 /// The display transform's numbers.
@@ -1139,6 +1147,7 @@ pub fn frame(raw: &RawImage, src: &Demosaiced, s: &Settings, o: &Options) -> Fra
         local: maps::local(src, &colour, s),
         lens_blur: lens_blur::stage(src, &colour, &display, s, turned, &layers),
         depth_view: false,
+        sharp: false,
         layers,
         colour,
         dcp,
@@ -1155,6 +1164,7 @@ pub fn frame(raw: &RawImage, src: &Demosaiced, s: &Settings, o: &Options) -> Fra
         gamut_warning: false,
         mask_view: None,
         point_view: None,
+        grade_view: None,
         effects: effects::Effects::new(
             &s.modules.effects,
             [width as f32, height as f32],
@@ -1278,6 +1288,60 @@ fn sample_in<T: Texels>(img: &T, x: f32, y: f32) -> [f32; 3] {
     out
 }
 
+/// Catmull–Rom weights for a fraction `t`.
+#[inline]
+fn cubic(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [
+        0.5 * (-t3 + 2.0 * t2 - t),
+        0.5 * (3.0 * t3 - 5.0 * t2 + 2.0),
+        0.5 * (-3.0 * t3 + 4.0 * t2 + t),
+        0.5 * (t3 - t2),
+    ]
+}
+
+/// Catmull–Rom sample at a fractional position, each channel held within
+/// its four nearest texels (no ringing at hard edges; as `merge::align`'s
+/// warp). Black outside the image, as [`sample`].
+pub fn sample_sharp(img: &Rgb, x: f32, y: f32) -> [f32; 3] {
+    sample_sharp_in(img, x, y)
+}
+
+fn sample_sharp_in<T: Texels>(img: &T, x: f32, y: f32) -> [f32; 3] {
+    let (w, h) = img.size();
+    if !(x >= -0.5 && y >= -0.5 && x <= w as f32 - 0.5 && y <= h as f32 - 0.5) {
+        return [0.0; 3];
+    }
+    let (x0, y0) = (x.floor(), y.floor());
+    let (wx, wy) = (cubic(x - x0), cubic(y - y0));
+    let (x0, y0) = (x0 as isize, y0 as isize);
+    let (wi, hi) = (w as isize - 1, h as isize - 1);
+    let mut sum = [0.0f32; 3];
+    let mut lo = [f32::MAX; 3];
+    let mut hi_v = [f32::MIN; 3];
+    for (j, wyj) in wy.iter().enumerate() {
+        let yy = (y0 + j as isize - 1).clamp(0, hi) as usize;
+        let mut row = [0.0f32; 3];
+        for (i, wxi) in wx.iter().enumerate() {
+            let xx = (x0 + i as isize - 1).clamp(0, wi) as usize;
+            let t = img.texel(xx, yy);
+            for c in 0..3 {
+                row[c] += wxi * t[c];
+            }
+            if (i == 1 || i == 2) && (j == 1 || j == 2) {
+                for c in 0..3 {
+                    lo[c] = lo[c].min(t[c]);
+                    hi_v[c] = hi_v[c].max(t[c]);
+                }
+            }
+        }
+        for c in 0..3 {
+            sum[c] += wyj * row[c];
+        }
+    }
+    [0, 1, 2].map(|c| sum[c].clamp(lo[c], hi_v[c]))
+}
+
 pub fn mul3(m: &[[f32; 3]; 3], p: [f32; 3]) -> [f32; 3] {
     [
         m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2],
@@ -1327,9 +1391,10 @@ pub fn apply_blurred(
                     };
                     let d = if f.gamut_warning && out { GAMUT } else { d };
                     let d = if f.warnings { warn(d) } else { d };
-                    let d = match f.point_view {
-                        Some(_) => greyed(d, seen),
-                        None => d,
+                    let d = if f.point_view.is_some() || f.grade_view.is_some() {
+                        greyed(d, seen)
+                    } else {
+                        d
                     };
                     let d = match f.mask_view {
                         Some((k, only)) => layers::mask_shown(&f.layers, k, only, d, mx, my),
@@ -1367,7 +1432,7 @@ fn before_display(
     y: f32,
 ) -> ([f32; 3], f32, f32, f32) {
     let (lin, mx, my) = look_input_at(src, aux, blur, f, x, y);
-    let (lin, seen) = look::look_point(&f.look, lin, f.point_view);
+    let (lin, seen) = look::look_point(&f.look, lin, f.point_view, f.grade_view);
     (lin, mx, my, seen)
 }
 
@@ -1375,7 +1440,7 @@ fn before_display(
 /// matrix and defringe; with its source positions before and after lens
 /// corrections.
 fn colour_input(src: &Source, f: &Frame, mx: f32, my: f32) -> ([f32; 3], f32, f32) {
-    let (rgb, sx, sy) = lens_sample_in(src, f.lens.as_deref(), mx, my);
+    let (rgb, sx, sy) = lens_sample_in(src, f.lens.as_deref(), mx, my, f.sharp);
     let mut lin = mul3(&f.colour, rgb);
     if let Some(d) = &f.dcp {
         lin = d.apply(lin);
@@ -1434,7 +1499,7 @@ pub fn lens_sample(
     sx: f32,
     sy: f32,
 ) -> ([f32; 3], f32, f32) {
-    lens_sample_in(src, grid, sx, sy)
+    lens_sample_in(src, grid, sx, sy, false)
 }
 
 fn lens_sample_in<T: Texels>(
@@ -1442,8 +1507,13 @@ fn lens_sample_in<T: Texels>(
     grid: Option<&crate::lens::Grid>,
     sx: f32,
     sy: f32,
+    sharp: bool,
 ) -> ([f32; 3], f32, f32) {
-    let sample = sample_in::<T>;
+    let sample = if sharp {
+        sample_sharp_in::<T>
+    } else {
+        sample_in::<T>
+    };
     let Some(g) = grid else {
         return (sample(src, sx, sy), sx, sy);
     };
@@ -1490,7 +1560,9 @@ pub fn render_from(
     o: &Options,
     display: bool,
 ) -> Rgb {
-    apply_from(src, s, &frame(raw, src, s, o), display)
+    let mut f = frame(raw, src, s, o);
+    f.sharp = true;
+    apply_from(src, s, &f, display)
 }
 
 /// [`apply`] on the source after the detail stage and spot removal for
@@ -1535,9 +1607,11 @@ fn resample(img: &Rgb, map: [[f64; 3]; 3], w: usize, h: usize) -> Rgb {
         gamut_warning: false,
         mask_view: None,
         point_view: None,
+        grade_view: None,
         effects: Default::default(),
         lens_blur: None,
         depth_view: false,
+        sharp: false,
     };
     apply(img, &f, false)
 }

@@ -158,6 +158,22 @@ Small known defects.
   they pass. Scale the timeouts with load, or run fewer apps at once than
   half the cores. Size: S. Source: DECISIONS "Red-eye", "AI raw denoise",
   `crates/shoebox-app/tests/ui.rs`.
+- [ ] **The NEF's distortion coefficients are wrong at the wide end**
+  (found 2026-10-30, NIKKOR Z 24-70mm f/2.8 S on the Z f). Block-matched
+  against the camera's own JPEG (`examples/lens_probe.rs`), Auto's render
+  is off by a median 19–30 px at 24 mm (five frames) and 13 px at 28.5 mm,
+  worse than no correction (16–20 px, 9 px): the camera corrects barrel
+  there, the coefficients describe pincushion, and no reading of them
+  (inverse, rescaled radius) fits better than 5 px. At 41 mm they fit to
+  1.1 px, and the framing matches the JPEG to 0.4%. Lensfun's profile fits
+  the JPEG at every focal length tried (1.5–2.1 px). At 57 mm (a frame
+  where Auto looked zoomed against the Original side of the split) the
+  coefficients fit to 2.6 px and Auto's render frames like the camera's
+  JPEG (scale 1.0001): the JPEG is zoomed 3.3% against the uncorrected
+  Original too. Needs NEF+JPG pairs at 35, 50 and 70 mm before choosing
+  between Lensfun first and the camera's data where it's confirmed.
+  Size: M. Source:
+  DECISIONS "Lens corrections: the camera's distortion, confirmed".
 
 ## Tune on real photos
 
@@ -372,6 +388,17 @@ Defaults that are guesses so far.
 - [ ] **Tighter volume deformation parity test:** display values measure
   2e-4, the test allows 1e-3 (as rotation). S. Source: DECISIONS "Volume
   deformation".
+- [ ] **DNG lens opcodes (iPhone ProRAW).** Only if ProRAW is ever used:
+  the iPhone shoots HEIC by default, already corrected by the phone.
+  rawler reads OpcodeList1–3 but
+  applies none, so an iPhone DNG in Develop gets none of its embedded
+  corrections (darktable applies WarpRectilinear and FixVignetteRadial;
+  phone Bayer DNGs may also carry a GainMap for lens shading). Needs a
+  real iPhone DNG (ProRAW and, if possible, a Bayer one from a third-party
+  app) in `tests/fixtures/real/` to see which opcodes it carries. M.
+  Source: darktable comparison, 2026-11-07.
+- [ ] **Sony's embedded lens corrections** (darktable reads them): not
+  needed while no Sony files are edited. S–M.
 
 ### Develop: Lens Blur
 

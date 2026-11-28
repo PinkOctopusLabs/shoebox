@@ -75,6 +75,7 @@ fn main() {
                 lens,
                 focal: env("SHOEBOX_FOCAL").unwrap_or(50.0) as f32,
                 aperture: env("SHOEBOX_APERTURE").unwrap_or(4.0) as f32,
+                distance: 0.0,
                 camera_data: shoebox_decode::nef::lens_data(&bytes),
             })
         });

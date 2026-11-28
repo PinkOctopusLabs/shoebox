@@ -62,7 +62,7 @@ struct Params {
     mscale: vec4<f32>,    // source → mask pixels (x, y); z: the mask alone (0/1); w: unused
     points: vec4<f32>,    // Point Color: count, point shown (index + 1; 0: none)
     smart: vec4<f32>,     // Smart Lighting: strength (0–1), bias (−1..1)
-    grade: vec4<f32>,     // colour grading: on (0/1), pivot, power
+    grade: vec4<f32>,     // colour grading: on (0/1), fulcrum, fall-off, range shown (index + 1; 0: none)
     grade_wheels: array<vec4<f32>, 4>,  // shadows, midtones, highlights, global: a, b, gain
     fx0: vec4<f32>,       // vignette: amount, midpoint, round, feather
     fx1: vec4<f32>,       // vignette highlights; grain: amount, cell, roughness
@@ -622,37 +622,88 @@ fn look(px: vec3<f32>) -> vec4<f32> {
         let mixv = band(p.mix, bands(rem360(h)));
         out = vec3<f32>(y * exp2(mixv * 1.5 * smooth01(0.0, 0.15, r)));
     }
-    if (p.grade.x > 0.5) {
-        out = grade(out);
+    if (p.grade.x > 0.5 || p.grade.w > 0.5) {
+        let g = grade(out);
+        out = g.xyz;
+        if (p.grade.w > 0.5) {
+            seen = g.w;
+        }
     }
     return vec4<f32>(out, seen);
 }
 
-// Colour grading (see `cpu::look::grade`), through Oklab.
-fn grade(px: vec3<f32>) -> vec3<f32> {
+// Colour grading's range masks (see `cpu::look::Grading::masks`, after
+// darktable's color balance rgb): shadows, midtones, highlights.
+fn grade_masks(l: f32) -> vec3<f32> {
+    let f = p.grade.y;
+    let w = p.grade.z;
+    let off = clamp(l, 0.0, 1.0) - f;
+    let n = off / f;
+    let sh = 1.0 / (1.0 + exp(n * w));
+    let hi = 1.0 / (1.0 + exp(-n * w));
+    let mid_w = w * w / 2.0;
+    let sc = 1.0 - sh;
+    let hc = 1.0 - hi;
+    let mid = exp(-off * off * mid_w / 4.0) * sc * sc * hc * hc * 8.0;
+    return vec3<f32>(sh, mid, hi);
+}
+
+// Oklab → linear Rec.2020, its chroma scaled by k.
+fn grade_rgb(lab: vec3<f32>, k: f32) -> vec3<f32> {
+    let a = lab.y * k;
+    let b = lab.z * k;
+    let m3 = vec3<f32>(
+        lab.x + 0.39633778 * a + 0.21580376 * b,
+        lab.x - 0.105561346 * a - 0.06385417 * b,
+        lab.x - 0.08948418 * a - 1.2914855 * b,
+    );
+    return mul3(p.inv0, p.inv1, p.inv2, m3 * m3 * m3);
+}
+
+fn low3(v: vec3<f32>) -> f32 {
+    return min(min(v.x, v.y), v.z);
+}
+
+// Colour grading (see `cpu::look::grade` and `gamut_hold`), through
+// Oklab; w: the range shown's mask.
+fn grade(px: vec3<f32>) -> vec4<f32> {
     let lms = mul3(p.lms0, p.lms1, p.lms2, px);
     let l3 = vec3<f32>(cbrt(lms.x), cbrt(lms.y), cbrt(lms.z));
     let l = 0.21045426 * l3.x + 0.7936178 * l3.y - 0.004072047 * l3.z;
     var a = 1.9779985 * l3.x - 2.4285922 * l3.y + 0.4505937 * l3.z;
     var b = 0.025904037 * l3.x + 0.78277177 * l3.y - 0.80867577 * l3.z;
-    let x = pow(clamp(l, 0.0, 1.0), p.grade.y);
-    let ws = pow(1.0 - x, p.grade.z);
-    let wh = pow(x, p.grade.z);
-    let wm = max(1.0 - ws - wh, 0.0);
-    let w = array<f32, 4>(ws, wm, wh, 1.0);
+    let m = grade_masks(l);
+    var shown = 1.0;
+    if (p.grade.w > 0.5 && p.grade.w < 3.5) {
+        shown = m[u32(p.grade.w) - 1u];
+    }
+    if (p.grade.x < 0.5) {
+        return vec4<f32>(px, shown);
+    }
+    let w = array<f32, 4>(m.x, m.y, m.z, 1.0);
     var gain = 0.0;
     for (var i = 0u; i < 4u; i++) {
         a += w[i] * p.grade_wheels[i].x * max(l, 0.0);
         b += w[i] * p.grade_wheels[i].y * max(l, 0.0);
         gain += w[i] * p.grade_wheels[i].z;
     }
-    let lum = l * max(1.0 + gain, 0.0);
-    let m3 = vec3<f32>(
-        lum + 0.39633778 * a + 0.21580376 * b,
-        lum - 0.105561346 * a - 0.06385417 * b,
-        lum - 0.08948418 * a - 1.2914855 * b,
-    );
-    return mul3(p.inv0, p.inv1, p.inv2, m3 * m3 * m3);
+    let lab = vec3<f32>(l * max(1.0 + gain, 0.0), a, b);
+    let fl = min(low3(px), 0.0);
+    var out = grade_rgb(lab, 1.0);
+    if (low3(out) < fl) {
+        var lo = 0.0;
+        var hi = 1.0;
+        for (var i = 0u; i < 16u; i++) {
+            let mid = 0.5 * (lo + hi);
+            if (low3(grade_rgb(lab, mid)) >= fl) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        out = grade_rgb(lab, lo);
+    }
+    return vec4<f32>(out, shown);
 }
 
 // Local adjustment masks (see `mask::Masks`): one byte per pixel, four to
@@ -1166,8 +1217,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 px = vec3<f32>(0.1, 0.3, 1.0);
             }
         }
-        // A Point Color point's reach (see `cpu::greyed`).
-        if (p.points.y > 0.5) {
+        // A Point Color point's reach, or a grading range's (see
+        // `cpu::greyed`).
+        if (p.points.y > 0.5 || p.grade.w > 0.5) {
             let g = 0.2126 * px.x + 0.7152 * px.y + 0.0722 * px.z;
             px = vec3<f32>(g) + (px - vec3<f32>(g)) * seen;
         }

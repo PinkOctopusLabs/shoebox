@@ -6243,6 +6243,38 @@ fn develop_colour_grading_wheel() {
     assert!(w.saturation > 10.0 && w.saturation < 90.0, "{w:?}");
     assert!(w.hue < 40.0 || w.hue > 320.0, "{w:?}");
     assert!(doc.history().last().unwrap().label.starts_with("Shadows"));
+    // Shift-drag moves the point by a tenth of the pointer's move.
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    h.event(egui::Event::PointerMoved(at));
+    h.event(button(at, true));
+    h.run_steps(1);
+    for i in 1..=8 {
+        h.event(egui::Event::PointerMoved(
+            at + egui::vec2(5.0 * i as f32, 0.0),
+        ));
+        h.run_steps(1);
+    }
+    h.event(button(at + egui::vec2(40.0, 0.0), false));
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+    let fine = h
+        .state()
+        .develop_doc()
+        .unwrap()
+        .settings()
+        .modules
+        .colour_grading
+        .shadows;
+    let moved = fine.saturation - w.saturation;
+    // 4 points of the wheel's ~84 radius: about 5, where a plain drag
+    // would have moved about 48.
+    assert!(moved > 1.0 && moved < 10.0, "{w:?} → {fine:?}");
+    // Show greys what the shadows don't reach.
+    assert_eq!(h.state().develop_overlays().range, None);
+    h.get_by_label("Show range").click();
+    h.run_steps(3);
+    assert_eq!(h.state().develop_overlays().range, Some(0));
+    snapshot(&mut h, "develop-grading-shown");
 }
 
 /// Effects: the section opens and its sliders change the vignette.

@@ -315,7 +315,11 @@ APFS clone, in folders by shoot.
   same shoot. Passes: the two halves don't flicker or lag.
 - [ ] **Colour grading** (Phase 3): a classic teal-shadows/orange-highlights
   grade and a split-toned black and white. Passes: smooth, with no banding
-  at the ranges' joins, and black stays black.
+  at the ranges' joins, and black stays black. Show range on each of
+  Shadows, Midtones and Highlights at Blending 0 and 100: each covers the
+  tones it should, midtones never vanish. A full-saturation tint on a
+  saturated subject: no neon or clipped patches. Shift-drag on the wheel
+  moves the point finely.
 - [ ] **Looks (`.cube`)** (Phase 4): a few film-emulation packs (a 33³ and
   a 65³ Adobe cube, a Resolve cube with a shaper, a 1D curve) in the looks
   folder. Passes: each reads (nothing in the log), looks as it does in the
@@ -488,9 +492,23 @@ Downloads the object removal and depth models once each.
   confirmed on a NIKKOR Z 24-70mm f/2.8 S frame at 51 mm against the
   camera's own corrected JPEG: 2.5 px RMS with Shoebox's reading, against
   12.2 px for the reverse (DECISIONS, 2026-10-21).
+- [ ] **Distortion across the zoom range** (OPEN-ITEMS, found 2026-10-30:
+  the NEF's coefficients fail at 24 and 28.5 mm). Shoot NEF+JPG pairs with
+  the 24-70 at 35, 50 and 70 mm (24, 28.5, 41 and 57 mm are in hand): a
+  scene with detail out to the corners, in focus, ISO ≤ 800, into
+  `tests/fixtures/real/`; run
+  `examples/lens_probe.rs` on each with the NEF's coefficients (exiftool
+  `RadialDistortionCoefficient1-3`). Passes: Auto's distortion matches the
+  camera's JPEG to a few pixels at every focal length, and its framing to
+  within 1%.
 - [ ] **Vignetting from the camera's data** (lens corrections, from
   2026-10-20), on an evenly lit wall or sky at the widest aperture.
   Passes: the corners match the centre with the correction on.
+- [ ] **Sharp resampling** (lens corrections, 2026-11-07): export a NEF
+  with lens corrections on (JPEG, full size) and view it at 100% beside
+  the camera's JPEG and a 100% region in Develop. Passes: fine detail
+  (foliage, text, fabric) as crisp as the camera's, no halos or ringing at
+  hard edges (a bright window frame), and the region matches the export.
 - [ ] **Auto-upright** (Phase 3) on real architecture (a tall building shot
   looking up, an interior, a horizon over water) and on photos without
   strong lines (a portrait, foliage). Passes: Auto straightens the first

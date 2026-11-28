@@ -701,3 +701,36 @@ fn defringe_takes_purple_off_edges() {
     let g = defringe_pixel(&l, green, hard);
     assert!((chroma(g) - chroma(green)).abs() < 0.02);
 }
+
+/// Full-size renders read the source Catmull–Rom: exact on texel centres,
+/// closer to the true signal between them than bilinear, and no overshoot.
+#[test]
+fn sharp_sampling_keeps_fine_detail() {
+    use shoebox_develop::cpu::{Rgb, sample, sample_sharp};
+    let (w, h) = (64usize, 4usize);
+    let period = 4.0f32;
+    let truth = |x: f32| 0.5 + 0.4 * (x * std::f32::consts::TAU / period).sin();
+    let mut img = Rgb::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let v = truth(x as f32);
+            img.data[(y * w + x) * 3..][..3].copy_from_slice(&[v; 3]);
+        }
+    }
+    let (mut e_lin, mut e_sharp) = (0.0f32, 0.0f32);
+    for k in 0..200 {
+        let x = 8.0 + k as f32 * 0.237;
+        let t = truth(x);
+        e_lin += (sample(&img, x, 1.0)[0] - t).powi(2);
+        let s = sample_sharp(&img, x, 1.0)[0];
+        e_sharp += (s - t).powi(2);
+        assert!((0.1 - 1e-6..=0.9 + 1e-6).contains(&s), "overshoot {s}");
+    }
+    assert!(e_sharp < e_lin * 0.5, "sharp {e_sharp} vs bilinear {e_lin}");
+    for x in 0..w {
+        let s = sample_sharp(&img, x as f32, 2.0)[1];
+        assert!((s - truth(x as f32)).abs() < 1e-6);
+    }
+    // Outside the image, black (as bilinear).
+    assert_eq!(sample_sharp(&img, -2.0, 1.0), [0.0; 3]);
+}

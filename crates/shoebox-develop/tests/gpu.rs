@@ -229,6 +229,16 @@ fn gpu_matches_the_cpu_reference() {
     s.modules.colour_grading.balance = 30.0;
     s.modules.colour_grading.blending = 80.0;
     cases.push(("colour grading", s.clone(), o));
+    cases.push(("colour grading range, shown", s.clone(), o));
+    // Full tints against the colours: held to the gamut.
+    let mut strong = s.clone();
+    strong.modules.colour_grading.shadows = wheel(200.0, 100.0, 0.0);
+    strong.modules.colour_grading.highlights = wheel(20.0, 100.0, 40.0);
+    strong.modules.colour_grading.global = wheel(300.0, 100.0, 0.0);
+    strong.modules.colour.saturation = 60.0;
+    cases.push(("colour grading, out of gamut", strong, o));
+    // A range shown before any wheel is set.
+    cases.push(("ungraded range, shown", base.clone(), o));
     s.modules.black_and_white.enabled = true;
     cases.push(("colour grading, black and white", s, o));
     // Effects: a darkening vignette with grain, a lightening round one.
@@ -289,6 +299,7 @@ fn gpu_matches_the_cpu_reference() {
             lens: "NIKKOR Z 40mm f/2".into(),
             focal: 40.0,
             aperture: 4.0,
+            distance: 0.0,
             camera_data: shoebox_decode::nef::LensData {
                 distortion: Some([-0.04, 0.01, 0.0]),
                 vignette: Some([0.6, -0.2, 0.05]),
@@ -331,6 +342,10 @@ fn gpu_matches_the_cpu_reference() {
         }
         if name.ends_with("colour, shown") {
             f.point_view = Some(0);
+        }
+        if name.ends_with("range, shown") {
+            f.grade_view = Some(0);
+            f.look.active = true;
         }
         if name.starts_with("local") {
             assert_eq!(f.layers.list.len(), 2, "{name}");

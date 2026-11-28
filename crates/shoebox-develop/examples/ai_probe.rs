@@ -63,31 +63,38 @@ fn main() {
             mean(&ai, c) / mean(&rcd.rgb, c)
         );
     }
-    // Alignment: the shift (whole pixels) at which the two agree best.
-    let luma = |img: &cpu::Rgb, x: usize, y: usize| {
-        let p = img.px(x, y);
-        (p[0] + p[1] + p[2]).max(1e-6).ln()
+    // Alignment: the shift at which the two agree best. RCD's noise would
+    // decide a match at high ISO, so both are blurred first; the whole-pixel
+    // best is then refined by a parabola through its neighbours.
+    let (bl, br) = (blurred_luma(&ai), blurred_luma(&rcd.rgb));
+    let ssd = |dx: i64, dy: i64| {
+        let mut s = 0.0;
+        for y in (64..raw.height - 64).step_by(7) {
+            for x in (64..raw.width - 64).step_by(7) {
+                let a = bl[y * raw.width + x];
+                let b = br[(y as i64 + dy) as usize * raw.width + (x as i64 + dx) as usize];
+                s += f64::from((a - b) * (a - b));
+            }
+        }
+        s
     };
     let mut best = (f64::MAX, 0i64, 0i64);
-    for dy in -2i64..=2 {
-        for dx in -2i64..=2 {
-            let mut ssd = 0.0;
-            for y in (64..raw.height - 64).step_by(7) {
-                for x in (64..raw.width - 64).step_by(7) {
-                    let a = luma(&ai, x, y);
-                    let b = luma(&rcd.rgb, (x as i64 + dx) as usize, (y as i64 + dy) as usize);
-                    ssd += f64::from((a - b) * (a - b));
-                }
-            }
-            if ssd < best.0 {
-                best = (ssd, dx, dy);
+    for dy in -3i64..=3 {
+        for dx in -3i64..=3 {
+            let s = ssd(dx, dy);
+            if s < best.0 {
+                best = (s, dx, dy);
             }
         }
     }
-    println!(
-        "best alignment: ai(x, y) ~ rcd(x {:+}, y {:+})",
-        best.1, best.2
-    );
+    let (s0, bx, by) = best;
+    let vertex = |m: f64, p: f64| {
+        let d = m - 2.0 * s0 + p;
+        if d > 0.0 { (m - p) / (2.0 * d) } else { 0.0 }
+    };
+    let fx = bx as f64 + vertex(ssd(bx - 1, by), ssd(bx + 1, by));
+    let fy = by as f64 + vertex(ssd(bx, by - 1), ssd(bx, by + 1));
+    println!("best alignment: ai(x, y) ~ rcd(x {fx:+.2}, y {fy:+.2})");
     // 100% crops from the centre, both through the same pipe.
     let o = Options {
         orientation: 1,
@@ -137,4 +144,32 @@ fn main() {
         e.set_depth(png::BitDepth::Eight);
         e.write_header().unwrap().write_image_data(&z).unwrap();
     }
+}
+
+/// Log luminance, box-blurred (radius 4, three passes: near a Gaussian of
+/// σ ≈ 5 px) so that noise doesn't decide where the renders line up.
+fn blurred_luma(img: &cpu::Rgb) -> Vec<f32> {
+    let (w, h) = (img.width, img.height);
+    let mut v: Vec<f32> = (0..w * h)
+        .map(|i| {
+            let p = img.px(i % w, i / w);
+            (p[0] + p[1] + p[2]).max(1e-6).ln()
+        })
+        .collect();
+    let r = 4usize;
+    let mut tmp = vec![0.0f32; w * h];
+    for _ in 0..3 {
+        for (line, step, len, count) in [(w, 1, w, h), (1, w, h, w)] {
+            for l in 0..count {
+                let at = |i: usize| l * line + i.min(len - 1) * step;
+                let mut sum: f32 = (0..=r).map(|i| v[at(i)]).sum::<f32>() + r as f32 * v[at(0)];
+                for i in 0..len {
+                    tmp[at(i)] = sum / (2 * r + 1) as f32;
+                    sum += v[at(i + r + 1)] - v[at(i.saturating_sub(r))];
+                }
+            }
+            std::mem::swap(&mut v, &mut tmp);
+        }
+    }
+    v
 }

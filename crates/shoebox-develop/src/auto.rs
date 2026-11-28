@@ -20,7 +20,8 @@ use crate::cpu::{self, Demosaiced, Options};
 use crate::edit::Settings;
 use shoebox_decode::raw::RawImage;
 
-/// What Auto measured of a photo (at its as-shot white balance, exposure 0).
+/// What Auto measured of a photo (at its as-shot white balance, exposure 0,
+/// lens corrections on).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Stats {
     /// Exposure that puts the 99.5th percentile of luminance near white.
@@ -68,16 +69,34 @@ pub fn measure(
     src: &Demosaiced,
     camera_jpeg: Option<&shoebox_decode::Rgb8>,
 ) -> Stats {
-    let f = cpu::frame(raw, src, &Settings::default(), &Options::default());
+    // With lens corrections on, as Auto turns them on where there's a
+    // profile: their vignetting brightens the corners.
+    let mut with_lens = Settings::default();
+    with_lens.modules.lens.enabled = true;
+    let f = cpu::frame(raw, src, &with_lens, &Options::default());
     let w = f.look.luma;
     let small = cpu::maps::small(&src.rgb);
-    let lin: Vec<[f32; 3]> = small
-        .data
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|p| mul3(&f.colour, *p))
-        .collect();
+    let lin: Vec<[f32; 3]> = match f.lens.as_deref() {
+        Some(g) => {
+            let (sw, sh) = (small.width, small.height);
+            let (cx, cy) = ((sw as f32 - 1.0) / 2.0, (sh as f32 - 1.0) / 2.0);
+            (0..sh)
+                .flat_map(|y| (0..sw).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    // The frame as shown: the fill zoom keeps it inside.
+                    let (sx, sy) = (cx + (x as f32 - cx) / g.zoom, cy + (y as f32 - cy) / g.zoom);
+                    mul3(&f.colour, cpu::lens_sample(&small, Some(g), sx, sy).0)
+                })
+                .collect()
+        }
+        None => small
+            .data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| mul3(&f.colour, *p))
+            .collect(),
+    };
     let mut ys: Vec<f32> = lin.iter().map(|p| luma(*p, w).max(0.0)).collect();
     ys.sort_by(f32::total_cmp);
     let at = |q: f32| ys[((ys.len() - 1) as f32 * q) as usize];

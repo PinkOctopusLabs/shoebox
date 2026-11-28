@@ -109,7 +109,7 @@ fn main() {
     );
     let (b, _, _) = luma_half(&cam.px.iter().map(|v| *v as f32).collect::<Vec<_>>(), w, h);
     // Blocks on a grid: where each raw block sits in the JPEG.
-    let (n, r) = (48usize, 24isize);
+    let (n, r) = (48usize, 48isize);
     let mut pts = Vec::new();
     for gy in 1..12 {
         for gx in 1..16 {
