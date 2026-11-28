@@ -4733,8 +4733,8 @@ commit 68ebd94).
   within its four nearest texels (`Frame::sharp`; `cpu::sample_sharp`, as
   `merge::align`'s warp): exports, 100% regions and `cpu::render`. The fill
   zoom alone puts every pixel between texels, where bilinear blurs most.
-  The GPU's live proxy stays bilinear. **Conflict with EDITING-SPEC**
-  ("Lanczos-3 for 100% zoom and export"): Catmull–Rom instead, darktable's
+  The GPU's live proxy stays bilinear. **EDITING-SPEC changed** (it said
+  "Lanczos-3 for 100% zoom and export"; updated 2026-11-28): Catmull–Rom instead, darktable's
   default warp interpolator, at 16 taps (48 with chromatic aberration's
   per-channel reads, each mixing the local adjustments' images) against
   Lanczos-3's 36 (108); about +20% render time on a 14 MP frame

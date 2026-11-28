@@ -24,18 +24,19 @@ they're run now, together, before the release. This file is the runbook.
   references. darktable, RawTherapee, Preview, Photos and Finder are fine
   where a check asks whether a file opens elsewhere.
 
-**66 checks** (58 carried over, 2 gate verdicts added, 3 for iCloud Photos, 1 for cloud-only raws, 1 for Activity, 1 for Find dates), plus one already
-done:
+**71 checks** (58 carried over, 2 gate verdicts added, 3 for iCloud Photos, 1 for cloud-only raws, 1 for Activity, 1 for Find dates, 3 for
+more files, movies and duplicates, 2 for lens corrections), plus one
+already done:
 
 | Area | Checks |
 | --- | --- |
-| [1. Library and files](#1-library-and-files) | 7 |
+| [1. Library and files](#1-library-and-files) | 10 |
 | [2. Raw decode and colour](#2-raw-decode-and-colour) | 6 |
 | [3. Develop: tone, colour and effects](#3-develop-tone-colour-and-effects) | 8 |
 | [4. Noise and detail](#4-noise-and-detail) | 3 |
 | [5. Local adjustments and masks](#5-local-adjustments-and-masks) | 11 |
 | [6. Retouching and Lens Blur](#6-retouching-and-lens-blur) | 4 |
-| [7. Lens and geometry](#7-lens-and-geometry) | 4 (+1 done) |
+| [7. Lens and geometry](#7-lens-and-geometry) | 6 (+1 done) |
 | [8. Merges](#8-merges) | 10 |
 | [9. Export](#9-export) | 7 |
 | [10. Last: the gate verdicts and goldens](#10-last-the-gate-verdicts-and-goldens) | 3 |
