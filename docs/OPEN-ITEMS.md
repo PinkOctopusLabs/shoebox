@@ -174,6 +174,15 @@ Small known defects.
   between Lensfun first and the camera's data where it's confirmed.
   Size: M. Source:
   DECISIONS "Lens corrections: the camera's distortion, confirmed".
+- [ ] **Undoing a re-export inside the library may be refused** (found
+  2026-11-28, not yet tried in the app). The app uses the system Trash, and
+  `undo_plan` refuses any batch with a system-Trash step ("use Finder's
+  Put Back"), which a re-export's batch has (the earlier export goes to the
+  Trash first). Safety rule 4 says ⌘Z restores it; the tests only cover a
+  trash folder. Check in the app, then either find the trashed file's
+  place in the Trash when trashing, or move it to a Shoebox trash folder.
+  Size: S–M. Source: DECISIONS "Imports: a leftover partial copy goes to
+  the Trash".
 
 ## Tune on real photos
 

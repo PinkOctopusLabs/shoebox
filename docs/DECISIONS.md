@@ -4759,3 +4759,22 @@ commit 68ebd94).
 - **Embedded corrections:** darktable prefers them for Sony, Fuji and DNG
   (opcodes) files; Shoebox reads Nikon's only (which darktable doesn't).
   DNG opcodes for iPhone files are next (OPEN-ITEMS).
+
+## Imports: a leftover partial copy goes to the Trash (2026-11-28)
+Reported on 0.3.8: an import into the Google Drive library stopped after 42
+of 262 files, `….jpg.shoebox-tmp is in the way`. The file was a 6 MiB
+partial copy (of 6.9 MB) from a card import on 19 October that stopped
+mid-copy in 0.2.0 and was undone in 0.2.1, half an hour before rolling
+back an interrupted import learnt to trash partial copies (`74c5020`).
+Every later import of that photo picks the same name and stopped there.
+- **Before each copy, a regular file at its temporary name goes to the
+  Trash** as a journaled step of the same batch (hash recorded, checked
+  when it runs), like the folders a copy makes: imports, iCloud Photos
+  sync steps, exports and merges alike (`FileOps::record_plan`). Only
+  Shoebox writes `.<name>.shoebox-tmp`; anything else by that name (a
+  folder, a link) is still in the way.
+- **Undo leaves it in the Trash** (`undo_plan` skips a trashed
+  `.shoebox-tmp`): putting a partial copy back would only block the copy
+  again, and with the system Trash a trashed file would otherwise refuse
+  the whole undo ("use Finder's Put Back").
+- The library had one such file; nothing else needed clearing.

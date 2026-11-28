@@ -401,6 +401,13 @@ fn copy_tmp(dst: &Path) -> PathBuf {
     dst.with_file_name(format!(".{name}.shoebox-tmp"))
 }
 
+/// Is `path` a name [`copy_tmp`] gives?
+fn is_copy_tmp(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n.len() > ".shoebox-tmp".len() + 1 && n.starts_with('.') && n.ends_with(".shoebox-tmp")
+    })
+}
+
 /// Copy `src` to a temporary name beside `dst`, check its BLAKE3, keep the
 /// source's modification time, then rename it to `dst` without replacing.
 /// On any failure the temporary file (ours) is removed and `dst` untouched.
@@ -1244,6 +1251,22 @@ impl FileOps {
         let mut seq = start;
         let mut dirs: HashSet<PathBuf> = HashSet::new();
         let mut trash_taken: HashSet<PathBuf> = HashSet::new();
+        // Where a file goes to the Trash. System Trash: dst = src. A trash
+        // folder: a free name in it.
+        let trash_dst = |path: &Path, taken: &mut HashSet<PathBuf>| match &self.trash {
+            TrashMode::System => path.to_path_buf(),
+            TrashMode::Folder(dir) => {
+                let name = path.file_name().unwrap_or_default();
+                let mut d = dir.join(name);
+                let mut n = 0;
+                while exists(&d) || taken.contains(&d) {
+                    n += 1;
+                    d = suffixed(&dir.join(name), n);
+                }
+                taken.insert(d.clone());
+                d
+            }
+        };
         // App logs' lengths once the plan's earlier appends have run.
         let mut log_len: HashMap<PathBuf, u64> = HashMap::new();
         let mut mkdirs =
@@ -1267,25 +1290,24 @@ impl FileOps {
                 }
                 Planned::Copy { src, dst, hash } => {
                     mkdirs(dst, &mut seq, &mut owners)?;
+                    // A partial copy (ours) left where this one is written,
+                    // by an import that stopped mid-copy and was never
+                    // resumed or rolled back: to the Trash first.
+                    let tmp = copy_tmp(dst);
+                    let leftover =
+                        std::fs::symlink_metadata(&tmp).is_ok_and(|m| m.file_type().is_file());
+                    if leftover && let Ok(h) = hash_file(&tmp) {
+                        let to = trash_dst(&tmp, &mut trash_taken);
+                        let size = std::fs::metadata(&tmp).ok().map(|m| m.len());
+                        j.record_hashed(batch, seq, Op::Trash, &tmp, &to, size, &h)?;
+                        seq += 1;
+                        owners.push(None);
+                    }
                     let size = std::fs::metadata(src).ok().map(|m| m.len());
                     j.record_hashed(batch, seq, Op::Copy, src, dst, size, hash)?;
                 }
                 Planned::Trash { path, hash } => {
-                    // System Trash: dst = src. A trash folder: a free name in it.
-                    let dst = match &self.trash {
-                        TrashMode::System => path.clone(),
-                        TrashMode::Folder(dir) => {
-                            let name = path.file_name().unwrap_or_default();
-                            let mut d = dir.join(name);
-                            let mut n = 0;
-                            while exists(&d) || trash_taken.contains(&d) {
-                                n += 1;
-                                d = suffixed(&dir.join(name), n);
-                            }
-                            trash_taken.insert(d.clone());
-                            d
-                        }
-                    };
+                    let dst = trash_dst(path, &mut trash_taken);
                     let size = std::fs::metadata(path).ok().map(|m| m.len());
                     j.record_hashed(batch, seq, Op::Trash, path, &dst, size, hash)?;
                 }
@@ -1590,6 +1612,11 @@ impl FileOps {
                     }
                 }
                 Op::Trash => {
+                    // A partial copy (ours) stays in the Trash: putting it
+                    // back would only block the copy again.
+                    if is_copy_tmp(&op.src) {
+                        continue;
+                    }
                     let happened = match op.status {
                         OpStatus::Done => true,
                         OpStatus::Pending => !exists(&op.src),
@@ -1926,6 +1953,63 @@ mod tests {
             b"raw bytes"
         );
         assert!(src.exists());
+    }
+
+    /// A partial copy left by an import that stopped mid-copy and was undone
+    /// before undo trashed partial copies (0.2.1): the next import of that
+    /// photo trashes it, journaled, instead of stopping ("is in the way"),
+    /// and its undo still works, leaving the partial copy in the Trash.
+    #[test]
+    fn import_trashes_a_leftover_partial_copy() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let src = root.join("card/DSC_3055.JPG");
+        touch(&src, "the whole photo");
+        let dst = root.join("lib/2026/a.jpg");
+        touch(&copy_tmp(&dst), "the whole");
+        let fo = ops(&root, vec![]).with_trash(TrashMode::Folder(root.join("trash")));
+        let copies = vec![PlannedCopy {
+            src: src.clone(),
+            dst: dst.clone(),
+            hash: h(&src),
+        }];
+        let seen = std::cell::RefCell::new(Vec::new());
+        let batch = fo
+            .import_until(
+                "import",
+                &copies,
+                Vec::new(),
+                &|p| seen.borrow_mut().push((p.done, p.files)),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let seen = seen.into_inner();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"the whole photo");
+        assert!(!copy_tmp(&dst).exists(), "the leftover is gone");
+        assert_eq!(
+            std::fs::read(root.join("trash/.a.jpg.shoebox-tmp")).unwrap(),
+            b"the whole",
+            "to the Trash, not deleted"
+        );
+        assert_eq!(seen.last(), Some(&(1, 1)), "progress counts the copy only");
+        let ops = fo.journal().ops(batch).unwrap();
+        assert!(
+            ops.iter().any(|o| o.op == Op::Trash
+                && o.src == copy_tmp(&dst)
+                && o.status == OpStatus::Done),
+            "journaled"
+        );
+
+        // Undo takes the copy back and leaves the partial copy in the Trash.
+        fo.undo(batch).unwrap();
+        assert!(!dst.exists());
+        assert!(!copy_tmp(&dst).exists());
+        assert!(root.join("trash/.a.jpg.shoebox-tmp").exists());
+
+        // Something else by that name (not a file) is still in the way.
+        std::fs::create_dir_all(copy_tmp(&dst)).unwrap();
+        assert!(fo.import("again", &copies, Vec::new()).is_err());
+        assert!(!dst.exists());
     }
 
     #[test]
