@@ -26,15 +26,15 @@ they're run now, together, before the release. This file is the runbook.
   references. darktable, RawTherapee, Preview, Photos and Finder are fine
   where a check asks whether a file opens elsewhere.
 
-**71 checks** (58 carried over, 2 gate verdicts added, 3 for iCloud Photos, 1 for cloud-only raws, 1 for Activity, 1 for Find dates, 3 for
-more files, movies and duplicates, 2 for lens corrections), plus one
-already done:
+**72 checks** (58 carried over, 2 gate verdicts added, 3 for iCloud Photos, 1 for cloud-only raws, 1 for Activity, 1 for Find dates, 3 for
+more files, movies and duplicates, 2 for lens corrections, 1 for Standard
+and Auto), plus one already done:
 
 | Area | Checks |
 | --- | --- |
 | [1. Library and files](#1-library-and-files) | 10 |
 | [2. Raw decode and colour](#2-raw-decode-and-colour) | 6 |
-| [3. Develop: tone, colour and effects](#3-develop-tone-colour-and-effects) | 8 |
+| [3. Develop: tone, colour and effects](#3-develop-tone-colour-and-effects) | 9 |
 | [4. Noise and detail](#4-noise-and-detail) | 3 |
 | [5. Local adjustments and masks](#5-local-adjustments-and-masks) | 11 |
 | [6. Retouching and Lens Blur](#6-retouching-and-lens-blur) | 4 |
@@ -73,6 +73,7 @@ APFS clone, in folders by shoot.
 | --- | --- | --- |
 | **The 30-NEF set** | Low light, high ISO, backlit, landscape with sky, portrait, architecture, blown highlights; some High efficiency, some Lossless; each with its camera JPEG | 30 NEFs render cleanly, Auto on the 30, the 30-NEF review, Golden images |
 | **The 10 highest-ISO NEFs** (of the 30, or more) | Including night shots with bright lights; an ISO series of one scene helps | Noise reduction, AI denoise, AI denoise per mask, AI denoise in Auto, Linear DNG exports, A Shoebox linear DNG reopened |
+| **30 varied raws from more than one camera**, each with its camera JPEG | Snow or a beach, a night scene, a backlit portrait, a clear sky over land; ordinary daylight, interiors and dim scenes as well | Standard and Auto on varied raws |
 | **A ColorChecker** (Classic, Passport or Nano: say which), in daylight and under tungsten | Lossless, base ISO, open shade or overcast, square on, white patch not clipped | ColorChecker, A ColorChecker DCP |
 | **A few hundred varied NEF+JPEG pairs** (same names), from the clone | Your Picture Control; Active D-Lighting off if you can | Fit the camera match profile |
 | **An evenly lit wall or sky** at the widest aperture | | Vignetting |
@@ -332,7 +333,8 @@ APFS clone, in folders by shoot.
   match the camera's. A varied set of your own photos is the fair test,
   because made-up scenes are too tidy.
 - [ ] **ColorChecker, mean ΔE2000 ≤ 3** with the matrix profile (Phase 1
-  gate, deferred 2026-10-20). Shoot it with RAW set to Lossless
+  gate, deferred 2026-10-20; pick Matrix in Develop's profile menu, as
+  raws open in Standard, which adds a look). Shoot it with RAW set to Lossless
   compression, at base ISO, in daylight (open shade or overcast), square
   on, with the white patch not clipped. Also take one shot under tungsten,
   for a custom profile later ([the DCP check](#2-raw-decode-and-colour)
@@ -342,8 +344,9 @@ APFS clone, in folders by shoot.
 
   *What this checks:* A ColorChecker is a printed chart of colour patches
   whose true values are known. Comparing Shoebox's render of each patch with
-  its true colour measures how accurate the default colour is. The default
-  is the matrix profile, built from the camera's own colour matrix. ΔE2000
+  its true colour measures how accurate the camera's colour is. The matrix
+  profile is built from the camera's own colour matrix; Standard, the
+  default for raws, adds a look on top, so it isn't what's measured. ΔE2000
   is a standard measure of how different two colours look: about 1 is barely
   visible, and above 3 colours are noticeably off. It needs a real chart
   shot with your camera.
@@ -443,12 +446,44 @@ APFS clone, in folders by shoot.
 
   *What this checks:* Auto measures each raw as Develop prepares it and
   turns the measurements into ordinary slider values. It sets exposure from
-  the highlights, then moves halfway towards the camera JPEG's brightness.
-  It also sets noise reduction by ISO, plus sharpening, dehaze, Smart
-  Lighting and lens corrections. The rules were tuned by eye on a few files.
+  the photo: its own brightness, how bright the scene was (from shutter,
+  aperture and ISO) and your exposure compensation, held back where
+  highlights would clip. It never looks at the camera JPEG. It also sets
+  noise reduction by ISO, plus sharpening, dehaze, Smart Lighting and lens
+  corrections. Exposure was tuned on three cameras' raw + JPEG pairs (53%
+  of them, cameras counted equally, land within half a stop of the JPEG's
+  brightness); the rest of the rules by eye on a few files.
   A failure is a photo that comes out clearly darker or brighter than the
   camera's own JPEG. Only real photos across many scenes can show whether
   the rules hold.
+- [ ] **Standard and Auto on varied raws** (2026-12-09). Open 30 varied
+  raws from more than one camera, each with its camera JPEG, as Auto leaves
+  them: snow or a beach, a night scene, a backlit portrait and a clear sky
+  over land among them. Export each as an sRGB JPEG and look at it beside
+  the camera's JPEG. Passes when:
+  - Auto needs only small exposure moves (about half a stop or less) on
+    most of them;
+  - Standard looks like a good camera JPEG, with no casts, banding or flat
+    blues in the sRGB export;
+  - snow and sand stay white, the night stays night, and the backlit face
+    isn't lost.
+
+  Note the photos that needed more than half a stop, which way, and
+  whether they're bright, high-contrast scenes (OPEN-ITEMS, "A gentler
+  highlight shoulder in Standard"), very dark frames or Manual-mode frames
+  with compensation. Also note skies that look cyan beside the JPEG and
+  oranges that look yellow (OPEN-ITEMS, "Standard's skies and greens" and
+  "Oranges render yellower than the Nikon JPEGs").
+
+  *What this checks:* Raws now open in Standard, Shoebox's own look, the
+  same for every camera: more contrast and colour than the neutral matrix,
+  like a camera's JPEG. Auto's exposure now comes from the photo alone,
+  never the camera JPEG. Both were tuned on three cameras' raw + JPEG pairs
+  by measurement (`examples/standard_probe.rs`). Measurements can't say
+  whether a photo looks right, or whether a camera the tune never saw
+  comes out as well. A cast, steps in a smooth sky, or a deep blue that
+  goes flat in sRGB would be failures, and so would a snow scene made
+  grey, a night made day, or a backlit face left in the dark.
 - [ ] **Smart Lighting** (Phase 3) on backlit portraits, interiors with
   windows and landscapes with bright skies. Passes: shadows open up and
   skies hold, without halos at the horizon or round people; Auto's slight
@@ -459,8 +494,9 @@ APFS clone, in folders by shoot.
   differences in brightness but keeps small detail. The work is done on a
   small copy and mapped back to every pixel by an edge-aware filter. That
   can fail as halos, a glow or dark band along the horizon or round a
-  person, or as a flat, over-processed look at Auto's gentle setting of 25
-  to 40. Judging that is a matter of the eye, on difficult real light.
+  person, or as a flat, over-processed look where Auto turns it on (only
+  where the scene needs it, at most 25). Judging that is a matter of the
+  eye, on difficult real light.
 - [ ] **Smart Lighting, spot weighted** (Phase 3), on backlit portraits.
   Passes: Face puts the box on the largest face (also on a photo turned
   90°) and the face comes up towards a natural brightness while the bright

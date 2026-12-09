@@ -14,6 +14,12 @@ fn standard_settings() -> Settings {
     s
 }
 
+fn matrix_settings() -> Settings {
+    let mut s = Settings::default();
+    s.modules.input_colour.profile = Profile::Matrix;
+    s
+}
+
 fn grey_card(level: f32) -> shoebox_decode::raw::RawImage {
     let dng = Dng::new(64, 48);
     let n = dng.neutral;
@@ -23,6 +29,27 @@ fn grey_card(level: f32) -> shoebox_decode::raw::RawImage {
         dng.black + (n[c] * level * range) as u16
     });
     shoebox_decode::raw::decode(&bytes).unwrap()
+}
+
+#[test]
+fn raws_open_in_standard() {
+    assert_eq!(
+        Settings::default().modules.input_colour.profile,
+        Profile::Standard
+    );
+    // Pruned settings leave it out, and the hash still carries STANDARD_VERSION.
+    assert!(Settings::default().to_value().get("modules").is_none());
+    let bare = serde_json::json!({
+        "process_version": shoebox_develop::edit::PROCESS_VERSION,
+        "settings": {},
+    });
+    let bare = blake3::hash(&serde_json::to_vec(&bare).unwrap())
+        .to_hex()
+        .to_string();
+    assert_ne!(
+        shoebox_develop::edit::EditDoc::settings_hash(&Settings::default()),
+        bare
+    );
 }
 
 #[test]
@@ -71,7 +98,7 @@ fn frame_uses_standards_curve_for_raws() {
     let f = cpu::frame(&raw, &src, &s, &Options::default());
     let want = Curve::new(&DisplayTransform::default(), standard::CONTRAST).slope();
     assert!((f.display.curve.slope() - want).abs() < 1e-6);
-    let plain = cpu::frame(&raw, &src, &Settings::default(), &Options::default());
+    let plain = cpu::frame(&raw, &src, &matrix_settings(), &Options::default());
     assert!(plain.display.curve.slope() < f.display.curve.slope());
 }
 
@@ -324,7 +351,7 @@ fn the_frame_applies_standard_before_the_look() {
         assert!((got[c] - want[c]).abs() < 1e-6, "{got:?} vs {want:?}");
     }
 
-    let m = Settings::default();
+    let m = matrix_settings();
     let src = cpu::demosaic(&raw, &m.modules.raw, None);
     let f = cpu::frame(&raw, &src, &m, &Options::default());
     assert!(f.display.standard.is_none());
@@ -339,8 +366,8 @@ fn the_frame_applies_standard_before_the_look() {
 #[test]
 fn range_tones_are_keyed_on_standards_colour() {
     use shoebox_develop::edit::{Local, Mask, MaskPart, Op, Part, Shape};
-    // Matrix at contrast +35 and Standard at 0 have the same curve; only
-    // the colour tells them apart.
+    // Matrix at Standard's contrast and Standard at 0 have the same curve;
+    // only the colour tells them apart.
     let raw = coloured_card(MUTED);
     let mut s = standard_settings();
     s.locals.push(Local {

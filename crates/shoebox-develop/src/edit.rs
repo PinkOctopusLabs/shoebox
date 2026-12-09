@@ -185,7 +185,7 @@ pub struct InputColour {
 impl Default for InputColour {
     fn default() -> Self {
         Self {
-            profile: Profile::Matrix,
+            profile: Profile::Standard,
             dcp: None,
             dcp_tone_curve: false,
         }

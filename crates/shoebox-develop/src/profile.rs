@@ -1,9 +1,12 @@
 //! Camera match profiles (EDITING-SPEC, Colour science, level 2): a look
 //! fitted to the camera's own JPEGs, so a raw can look like the camera's
-//! Picture Control rendering, offered beside the neutral matrix.
+//! Picture Control rendering, offered beside Standard and the neutral
+//! matrix (chosen in Develop's profile menu; Auto never picks it).
 //!
-//! The look is a 3D table on the display transform's output (display-linear
-//! Rec.2020, 2.2-encoded), applied before the tone curve. It's fitted from
+//! The look is a 3D table on the display transform's curve output, before
+//! the outset: display-linear values in the inset basis (Rec.2020's
+//! primaries pulled towards grey), 2.2-encoded for the lookup. It's applied
+//! before a `.cube` look and the tone curve. It's fitted from
 //! pairs of the matrix rendering and the camera JPEG of the same frame
 //! ([`Fitter`]): each pair's pixels splat into the table's cells, and cells
 //! with little data stay near the identity. `examples/camera_match.rs`

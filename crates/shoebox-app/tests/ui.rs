@@ -6296,9 +6296,10 @@ fn auto_ai_denoise_from_iso() {
     }
 }
 
-/// The profile menu: raws list Standard first; picking Matrix then Standard
-/// labels the steps and sets the profile; Auto leaves the profile alone. A
-/// JPEG has no profile menu.
+/// The profile menu: raws open in Standard and list it first; picking
+/// Matrix labels the step and sets the profile, and Standard again goes
+/// back to the default; Auto leaves the profile alone. A JPEG has no
+/// profile menu.
 #[test]
 fn the_profile_menu_offers_standard_for_raws_only() {
     use shoebox_develop::edit::Profile;
@@ -6349,36 +6350,37 @@ fn the_profile_menu_offers_standard_for_raws_only() {
         h.get_by_label_contains("Standard: Shoebox").click();
         h.run_steps(3);
     };
+    // Raws open in Standard, the default.
+    assert_eq!(profile(&h), Profile::Standard);
     open(&mut h);
     let standard = h.get_by_label("Standard").rect();
     let matrix = h.get_by_label("Matrix").rect();
     assert!(standard.min.y < matrix.min.y, "Standard comes first");
-    // Matrix is current, so picking it does nothing; pick Standard.
+    // Standard is current, so picking it does nothing; pick Matrix.
+    h.get_by_label("Matrix").click();
+    h.run_steps(3);
+    assert_eq!(profile(&h), Profile::Matrix);
+    assert_eq!(last_label(&h), "Profile Matrix");
+    // Standard again: consecutive profile picks fold into one step, and
+    // this one is back at the default, so it's gone.
+    open(&mut h);
     h.get_by_label("Standard").click();
     h.run_steps(3);
     assert_eq!(profile(&h), Profile::Standard);
-    assert_eq!(last_label(&h), "Profile Standard");
-    // Back to Matrix, then Standard again.
+    assert_eq!(last_label(&h), "Auto");
+    // Auto never sets the profile: Matrix stays Matrix.
     open(&mut h);
     h.get_by_label("Matrix").click();
     h.run_steps(3);
     assert_eq!(profile(&h), Profile::Matrix);
-    // Consecutive profile picks fold into one step, and this one is back
-    // where it began, so it's gone.
-    assert_eq!(last_label(&h), "Auto");
-    open(&mut h);
-    h.get_by_label("Standard").click();
-    h.run_steps(3);
-    assert_eq!(profile(&h), Profile::Standard);
-    assert_eq!(last_label(&h), "Profile Standard");
-    // Auto never sets the profile.
+    assert_eq!(last_label(&h), "Profile Matrix");
     let steps = h.state().develop_doc().unwrap().history().len();
     // The button; the history lists an "Auto" step too.
     h.query_all_by_label("Auto").last().unwrap().click();
     // (It may find nothing to change, so no new step is waited for.)
     h.run_steps(10);
     assert!(h.state().develop_doc().unwrap().history().len() >= steps);
-    assert_eq!(profile(&h), Profile::Standard);
+    assert_eq!(profile(&h), Profile::Matrix);
 
     // A JPEG: no profile menu.
     h.key_press(egui::Key::G);

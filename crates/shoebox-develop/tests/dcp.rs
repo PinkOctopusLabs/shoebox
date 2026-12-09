@@ -231,7 +231,8 @@ fn identity_tables_render_as_the_matrix() {
         Referred::Scene,
     );
     let o = Options::default();
-    let matrix = Settings::default();
+    let mut matrix = Settings::default();
+    matrix.modules.input_colour.profile = Profile::Matrix;
     let mut with = Settings::default();
     with.modules.input_colour.profile = Profile::Dcp;
     with.modules.input_colour.dcp = Some(d.file_ref());

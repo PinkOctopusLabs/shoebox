@@ -62,7 +62,10 @@ Provisional choices the person should confirm or change.
 - [ ] **DCP: profile tone curve off by default.** On, it replaces the
   display transform (Contrast, Whites, Blacks then do nothing). Recommendation:
   keep off; Auto and the baseline exposure are tuned to Shoebox's own curve.
-  Source: DECISIONS "DNG camera profiles".
+  Since 2026-12-09 Auto always measures through Standard's curve, whatever
+  the profile, so with a profile's tone curve on, Auto's exposure is
+  Standard's. Source: DECISIONS "DNG camera profiles", "Standard look and
+  Auto exposure from the photo".
 - [ ] **DCP: departures from the DNG SDK.** Values not pinned to 1;
   saturation only kept from passing the gamut's edge; sRGB encoding applied
   to 2.5D tables too; ProfileToneCurve linear between points, not a spline;
@@ -174,6 +177,15 @@ Small known defects.
   between Lensfun first and the camera's data where it's confirmed.
   Size: M. Source:
   DECISIONS "Lens corrections: the camera's distortion, confirmed".
+- [ ] **Auto honours compensation that didn't change the exposure.** In
+  Manual, the compensation tag may not have changed the exposure, but Auto
+  adds it anyway. One Z f frame with −5 went to −3, Auto's limit.
+  ExposureProgram alone can't tell: Nikons do apply compensation in Manual
+  with auto ISO, and standard EXIF can't tell auto ISO. Five Z f frames in
+  the tuning set are affected. Size: S–M (read auto ISO from the maker
+  note where the camera records it, and leave compensation out in Manual
+  without it). Source:
+  DECISIONS "Standard look and Auto exposure from the photo".
 - [ ] **Undoing a re-export inside the library may be refused** (found
   2026-11-28, not yet tried in the app). The app uses the system Trash, and
   `undo_plan` refuses any batch with a system-Trash step ("use Finder's
@@ -196,12 +208,63 @@ Defaults that are guesses so far.
   "Find dates on real undated photos" in MANUAL-CHECKS.
 
 - [ ] **Baseline exposure (+0.75) and the display transform** (white point
-  4 stops up, slope 0.17 a stop). Check: "30 NEFs render cleanly". Source:
-  DECISIONS "Develop, Phase 1: the CPU reference pipeline".
-- [ ] **Auto's rules**, tuned by eye: exposure towards the camera JPEG,
-  noise reduction by ISO, sharpening 30 / masking 20, the dehaze threshold,
-  Smart Lighting 25 (40 for dark frames). Check: "Auto on the 30". Source:
-  DECISIONS "Auto", "Smart Lighting".
+  4 stops up, slope 0.17 a stop, Standard's contrast 50 on top for raws).
+  The baseline is what a raw renders at without Auto (Auto off, the
+  Original view), and Auto's numbers are relative to it. On the tuning
+  set, Standard matches the cameras' JPEGs at a median +0.39 EV above it
+  (D3200 +0.81, NEX-3 +0.38, Z f +0.33, and −0.31 for the Z f without
+  Active D-Lighting). So with Auto off, raws render a little darker than
+  the JPEGs. Check: "30 NEFs render cleanly". Source: DECISIONS "Develop,
+  Phase 1: the CPU reference pipeline", "Standard look and Auto exposure
+  from the photo".
+- [ ] **Auto's rules.**
+  - Exposure comes from the photo, tuned on three cameras' raw + JPEG
+    pairs. It lands within ±0.5 EV of the cameras' brightness in 53.4% of
+    pairs (cameras counted equally; 61.8% pooled), short of the 80% aimed
+    for. The person kept it as tuned; see "A gentler highlight shoulder in
+    Standard".
+  - Noise reduction by ISO; sharpening 30, masking 20.
+  - Dehaze from a haze measure of 0.70.
+  - Smart Lighting where the scene needs it, at most 25.
+  - Negative compensation counts a quarter less in dim scenes (settled at
+    0.25 by the tune).
+
+  Checks: "Standard and Auto on varied raws", "Auto on the 30". Source:
+  DECISIONS "Auto", "Standard look and Auto exposure from the photo".
+- [ ] **Standard's skies and greens.** The sky turn is 0 and there's no
+  green nudge.
+  - A turn towards blue brought both Nikons' skies towards their JPEGs
+    but took the Sony's away.
+  - The cameras disagree on foliage hue (D3200 −1.9°, NEX-3 +1.3°, Z f
+    −5.2° against their JPEGs).
+  - Deep clear skies read cyan beside the Nikons' ultramarine.
+
+  The sky window stays in `standard::SKY`, so a later tune can turn it.
+  Check: "Standard and Auto on varied raws". Source: DECISIONS "Standard
+  look and Auto exposure from the photo".
+- [ ] **Very dark frames are lifted far above the camera's rendering.** A
+  pre-dawn beach gets +3 EV where the camera's JPEG is at about +0.9. The
+  dim bias (at most −1 EV) isn't enough there, and a stronger one cost
+  elsewhere in the tune. Check: "Standard and Auto on varied raws" (the
+  night scene). Source: DECISIONS "Standard look and Auto exposure from
+  the photo".
+- [ ] **Dehaze's threshold** (`auto::HAZE_FROM` 0.70, from 0.25). At 0.25
+  it fired on clear skies and pale water and turned them deep blue. No pair
+  in the tuning set gets Dehaze now, and there's no real hazy photo to
+  check the slope above the threshold against. No check yet. Source:
+  DECISIONS "Standard look and Auto exposure from the photo".
+- [ ] **The yardstick's limits** (`examples/standard_probe.rs`, the tuning
+  set in `~/repos/shoebox-tuning`).
+  - The Z f's pairs without Active D-Lighting, the only ones carrying the
+    camera's own contrast, are all on one firmware (1.20), so their verdict
+    may carry a firmware difference.
+  - The cameras spread wider than the target band: the NEX-3's sky and
+    foliage sit above it and the Z f's foliage below, whatever the gain.
+  - The D3200's sibling JPEGs weren't its pairs, so its NEFs' embedded
+    JPEGs stand in.
+
+  More cameras' pairs would firm up the look. No check yet. Source:
+  DECISIONS "Standard look and Auto exposure from the photo".
 - [ ] **AI denoise in Auto from ISO 3200**, with classic luminance capped
   at 10. Check: "AI denoise in Auto". Source: DECISIONS "Auto: AI denoise
   from an ISO".
@@ -360,6 +423,36 @@ Defaults that are guesses so far.
 - [ ] **Sync and auto-sync** on top of copy and paste; a preset applied on
   import per folder. S–M. Source: DECISIONS "Presets, copy and paste";
   EDITING-SPEC, Presets.
+
+### Develop: Standard and Auto
+
+- [ ] **A gentler highlight shoulder in Standard.** Standard's shoulder
+  clips sooner than the cameras' JPEG curves. So Auto holds bright,
+  high-contrast scenes darker than the cameras do (the D3200's pairs, the
+  Z f's sunsets with Active D-Lighting), because matching their brightness
+  would clip more than their JPEGs. In 19 of 29 D3200 pairs the JPEG sits more than 0.5 EV
+  brighter than Standard can go within Auto's clipping budget. More room
+  (the white point, the shoulder's shape) would let Auto brighten them,
+  and is the main lever on the missed 80% target. A camera-anchored Auto
+  was simulated and not taken. Changing the shoulder re-tunes Auto, and it
+  needs a `STANDARD_VERSION` bump. M. Source: DECISIONS "Standard look and
+  Auto exposure from the photo" (Kept as tuned).
+- [ ] **Oranges render yellower than the Nikon JPEGs** (sunsets, fire,
+  tungsten). Oranges are at least 5° yellower than the JPEG in 61 of the
+  351 pairs with oranges to measure, 47 of them in Matrix as well. It comes from the shared pipeline,
+  not Standard: the camera matrix, and the display transform's blend to
+  per-channel values near white, where red saturates first. Options: a
+  hue-holding shoulder, or an orange-towards-red turn in Standard. M.
+  Source: DECISIONS "Standard look and Auto exposure from the photo";
+  `tests/gamut.rs` (the display transform turns a bright saturated orange
+  from Oklab 55° to 69.5° before gamut compression).
+- [ ] **Face- or subject-aware exposure.** Auto weights the frame's centre,
+  not people. Vision's faces (as Smart Lighting's Face uses) or the subject
+  mask could weight the key. M. Source: the design spec's non-goals
+  (`docs/superpowers/specs/2026-12-09-standard-look-and-auto-exposure-design.md`).
+- [ ] **An Amount for Standard**, if it's wanted. For now Contrast 0 is
+  Standard's contrast, and Vibrance and Saturation adjust on top. S.
+  Source: the same spec's non-goals.
 
 ### Develop: masks
 

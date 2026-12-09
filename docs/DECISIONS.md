@@ -1622,7 +1622,9 @@ with the frame. Auto-upright (line detection) is Phase 3.
   will refine them):
   - **Exposure:** brings the 99.5th percentile to where the default curve
     shows 0.95 (clamped to ±2 stops), then halfway towards the exposure
-    that matches the camera JPEG's median.
+    that matches the camera JPEG's median. (Replaced 2026-12-09 by
+    exposure from the photo alone, and the camera JPEG is no longer
+    decoded for Auto: "Standard look and Auto exposure from the photo".)
   - **Noise reduction by ISO:** luminance 10 per stop above ISO 400 (up to
     60); colour 20 + 6 per stop above ISO 100 (up to 50).
   - **Sharpening:** 30, masking 20.
@@ -1669,12 +1671,14 @@ Develop level, on the storage that already supports them
 
 ## Camera match profiles (2026-10-20)
 
-- **The look.** It's a 17³ 3D table on the display transform's output
-  (display-linear Rec.2020, 2.2-encoded), applied before the user's tone
-  curve, on the CPU and the GPU (checked against each other). It learns
-  both the camera's tone and its colour, as the spec asks ("a tone curve
-  plus a 3D LUT"). One table carries both, because they're fitted from the
-  same pairs.
+- **The look.** It's a 17³ 3D table on the display transform's curve
+  output, before the outset: display-linear values in the inset basis
+  (Rec.2020's primaries pulled towards grey), 2.2-encoded for the lookup.
+  (Corrected 2026-12-09: this said "display-linear Rec.2020".) It's
+  applied before the user's tone curve, on the CPU and the GPU (checked
+  against each other). It learns both the camera's tone and its colour, as
+  the spec asks ("a tone curve plus a 3D LUT"). One table carries both,
+  because they're fitted from the same pairs.
 - **Fitting** (`examples/camera_match.rs`, run on an APFS clone; see
   MANUAL-CHECKS):
   - each raw is rendered with the matrix at the exposure that matches its
@@ -1691,8 +1695,10 @@ Develop level, on the storage that already supports them
     2.32 to 1.63 (on the pair fitted, so only a smoke test).
 - Profiles live in `<data>/profiles/*.json`, keyed by camera model, and
   load when Shoebox starts. Develop offers "Camera match" beside Auto when
-  the camera has one, and Auto picks it then. It's part of a preset's
-  Colour part.
+  the camera has one. It's part of a preset's Colour part.
+  - Until 2026-12-09, Auto picked it then. Auto now leaves the profile
+    alone, and raws open in Standard ("Standard look and Auto exposure
+    from the photo").
 - A profile per Picture Control (the spec's "fit one per Picture Control")
   is a matter of fitting from pairs shot with each and choosing between
   them. It can follow once the first one has been fitted.
@@ -2155,7 +2161,9 @@ below). Existing Linux branches stay. To come back to with Linux:
   full strength.
 - **Auto** now sets it as the spec asks (slight, uniform): 25, or 40 when
   over 30% of the frame is four stops under mid grey. That replaces the
-  Shadows +15 it stood in with.
+  Shadows +15 it stood in with. (Replaced 2026-12-09 by Smart Lighting
+  only where the scene needs it, at most 25: "Standard look and Auto
+  exposure from the photo".)
 - The spot-weighted mode came later ("Smart Lighting, spot weighted").
 
 ## Colour grading (2026-10-22)
@@ -4755,7 +4763,10 @@ commit 68ebd94).
 - **Exposure bias: unchanged.** darktable's "compensate exposure bias"
   undoes the camera's (a −1 EV shot brightened by 1 EV). Auto already
   exposes for the highlights whatever the bias, nudged halfway to the
-  camera JPEG, which keeps half the photographer's intent.
+  camera JPEG, which keeps half the photographer's intent. (Replaced
+  2026-12-09: Auto no longer reads the camera JPEG and adds the
+  photographer's compensation to its target, "Standard look and Auto
+  exposure from the photo".)
 - **Embedded corrections:** darktable prefers them for Sony, Fuji and DNG
   (opcodes) files; Shoebox reads Nikon's only (which darktable doesn't).
   DNG opcodes for iPhone files are next (OPEN-ITEMS).
@@ -4804,3 +4815,260 @@ largest that fitted, losing a tighter framing or a chosen aspect.
   it turns by the line's lean from level or vertical, whichever is nearer
   (held to ±45°), as one step, "Straighten -3.0°", and the tool is off
   again. Escape or Cancel leave it.
+
+## Standard look and Auto exposure from the photo (2026-12-09)
+Design and plan: `docs/superpowers/specs/2026-12-09-standard-look-and-auto-exposure-design.md`
+and `docs/superpowers/plans/` (same name).
+
+A Z f NEF in Develop looked washed out beside the camera's own JPEG (the
+library's preview). Measured on one pair (a clear sky over a harbour,
+f/16, 1/125 s, ISO 100), in CIELAB on the middle 70% of the frame:
+
+| | Median L | L at 5% | L span 5–95% | Sky chroma | Foliage chroma |
+|---|---|---|---|---|---|
+| Camera JPEG | 51.6 | 25.8 | 41 | 52 | 24 |
+| Auto before (+1.35 EV, Smart Lighting 25) | 60.8 | 42.6 | 31 | 35 | 18 |
+| Matrix at +0.7 EV (no Auto) | 52.1 | 32.4 | 32 | 32 | 16 |
+
+There were two causes:
+- **Exposure.** Auto went halfway between a highlight rule (the 99.5th
+  percentile at 0.95 shown: +2.68, clamped to +2) and the camera JPEG's
+  median (+0.69). With nothing near white the highlight rule overshoots,
+  and Smart Lighting 25 lifted the darks.
+- **The look.** The matrix and display transform are neutral by design:
+  about 60% of the JPEG's chroma and 75% of its contrast.
+
+The person chose:
+- a punchy default like Adobe Color, one look for every camera, with
+  camera-JPEG matching (Camera match) left as an option;
+- Auto from the photo alone: the camera JPEG may be wrong, and a new camera
+  must need no change to Shoebox.
+
+### Standard
+
+**Standard** (`edit::Profile::Standard`, `standard.rs`) is now the code
+default for raws. Each part sits where it belongs, as Adobe's profiles
+split it:
+- **Tone in the curve.** The display transform's curve is built steeper,
+  by `CONTRAST` in the slider's units; mid grey and the white point stay.
+  Contrast 0 is Standard's contrast. Whites, Blacks, range masks and Auto's
+  measure follow the curve.
+- **Colour, scene-referred.** An Oklab stage right after the colour
+  matrix, before the person's colour tools (where a DCP's LookTable runs):
+  - muted colours gain chroma, rolled off towards the gamut's edge and
+    towards black and white;
+  - skin hues keep only part of the gain;
+  - skies can turn towards blue (no turn as tuned);
+  - every hue term fades to nothing at grey, so greys stay exactly grey.
+
+  Pickers and colour-range masks see Standard's colour. CPU and GPU agree
+  within 1e-4.
+- **Gamut at the output** (`cpu::gamut`): every raw render, Matrix and
+  Camera match included.
+  - A colour the target can't show (P3 on screen, the export's space) is
+    pulled in by Oklab chroma, keeping its lightness and hue. The curve is
+    ACES 1.3's reference gamut compression. Clipping each channel instead
+    flattened saturated blues.
+  - With soft proofing on, the colour is compressed into the proof space
+    only, so the proof shows the export.
+  - Finished images keep the per-channel clamp.
+- **Raws only.** Standard applies to scene-referred sources only. A
+  finished image (JPEG, HEIC, TIFF, PNG) at the defaults still renders
+  exactly as it went in (`tests/cpu.rs`).
+- **Alternatives, not layers.** Matrix, Camera match and DCPs are
+  alternatives in the profile menu (Standard first); none stacks on
+  Standard.
+- **Calibration acts before Standard.** It stays folded into the colour
+  matrix, so it adjusts the primaries Standard sees, as Calibration does
+  under a profile in Adobe's apps.
+
+### Auto exposure from the photo
+
+Auto exposure (`auto.rs`) never reads the camera JPEG and never uses a
+constant for one camera. The develop thread no longer decodes the
+embedded JPEG for it.
+- **When it's measured:** when Develop prepares a raw, on the proxy as
+  Auto's render shows it: as-shot white balance, lens corrections on,
+  Standard's colour and curve.
+- **Key:** a trimmed (5th–95th percentile), centre-weighted log-average of
+  luminance. Unlike a median, it moves smoothly as a horizon sweeps the
+  frame.
+- **Target:**
+  - The key goes to mid grey. Very bright scenes go up to 1 EV brighter
+    and dim ones up to 1 EV darker, smoothly by the scene's EV100 (from
+    shutter, aperture and ISO).
+  - The photographer's exposure compensation (ExposureBiasValue) is added,
+    as intent. Negative compensation counts for less where the scene is
+    dim.
+  - Without EV100 (no aperture or exposure time, a scan) the key goes to
+    mid grey, with the compensation still applied.
+  - A merge carries its reference frame's EXIF, in whose units its data
+    is.
+- **Highlights:** the brightest channel after the inset is held to a
+  clipping budget (its 99th and 99.9th percentiles as shown). Past it,
+  half the excess is held back, at most 1.5 EV.
+- **Never lifts past the highlights:** a positive exposure stops where the
+  highlights reach the budget.
+- **Range:** clamped to ±3 EV and rounded to 0.05.
+- **Editable:** the result lands in the Exposure slider as the one "Auto"
+  history step. Nothing re-applies the compensation, and Auto runs again
+  only when asked.
+- **The profile:** Auto leaves it alone (`auto::profile_for` is gone) and
+  never picks Camera match.
+- **Smart Lighting** only where the scene needs it. It's set from two
+  signals:
+  - how far the highlight cap held exposure back (backlit scenes);
+  - the centre-weighted share of dark pixels at the final exposure,
+    ignoring pixels at the noise floor (a black frame gets none). This
+    signal is weighed down for dim scenes and for negative compensation.
+
+  It is 0 when neither signal is significant.
+- **Dehaze** starts at a haze measure of 0.70. At 0.25 it fired on clear
+  skies.
+
+### Tuned on three cameras' pairs
+
+The tuning set is `~/repos/shoebox-tuning/`: APFS clones outside the repo,
+never committed. It has 445 raw + JPEG pairs (Z f 275, Sony NEX-3 86,
+Nikon D3200 84). The yardstick, `examples/standard_probe.rs`, measured
+437 of them; seven near-black or blown Z f frames and one that Adobe DNG
+Converter couldn't convert were skipped.
+- **How the look is measured:** at the exposure whose median matches the
+  JPEG's, so exposure error doesn't leak into the look. Auto's exposure is
+  compared with that exposure.
+- **Which pairs count:** the target styles (Picture Control or Creative
+  Style Standard or Auto), 382 pairs, each camera counted equally. The
+  D3200's sibling JPEGs weren't its pairs, so its NEFs' own embedded JPEGs
+  stand in.
+
+**Constants**
+- `standard.rs`:
+  - `CONTRAST` 50 (35 at first);
+  - `GAIN` 1.5, `ROLL` 0.15–0.6, `DARK` 0–0.25, `LIGHT` 0.9–1.2;
+  - `SKIN` 50° ± 35° keeping 0.45 of the gain (0.40 at first): light skin
+    ×1.237 and dark skin ×1.247, against the spec's bound of 1.25;
+  - `SKY` 235° ± 40°, turning 0° (5° at first). A turn brought both
+    Nikons' skies towards their JPEGs but took the Sony's away. No green
+    nudge either: the cameras' foliage hue offsets disagree (−1.9°, +1.3°,
+    −5.2°).
+- `auto.rs`:
+  - `CLIP_99` 0.99 and `CLIP_999` 0.995 (3.5 and 4.1 stops above grey on
+    Standard's curve);
+  - brighter from EV100 14 (14.5 at first), fully at 17;
+  - darker from EV100 11 (7 at first), fully at 2;
+  - `EC_EASE_WHEN_DIM` 0.25 (0 at first);
+  - `MAX_HOLD` 1.5;
+  - `DARK_SHOWN` 0.18;
+  - `NOISE_FLOOR` 2⁻¹² of raw white;
+  - `SL_MAX` 25 (40 at first);
+  - `HAZE_FROM` 0.70 (0.25).
+- `cpu/gamut.rs`: knee 0.9 of the boundary, limit 1.5, power 1.2.
+- `STANDARD_VERSION` stays 1. No Standard render was released before the
+  tune, so v1 is the tuned look.
+
+**Results** (medians against the JPEGs, each camera counted equally)
+
+| | L span ratio | Sky chroma | Foliage chroma | Skin chroma |
+|---|---|---|---|---|
+| Standard | 1.050 | 1.136 | 0.983 | 0.988 |
+| Standard, pooled | 1.028 | 1.085 | 0.893 | 0.982 |
+| Matrix | 0.893 | 0.751 | 0.691 | 0.701 |
+
+- **Standard meets the 0.9–1.15 band** overall. Per camera it's within
+  0.15 of the band: the NEX-3's sky 1.21 and foliage 1.18, the D3200's sky
+  1.16, the Z f's foliage 0.86. The Z f's pairs without Active D-Lighting,
+  whose JPEGs carry the camera's own contrast, have a span ratio of 0.99.
+- **Auto misses the 80% target.** It lands within ±0.5 EV of the matched
+  exposure in 53.4% of pairs (61.8% pooled):
+
+  | | D3200 | NEX-3 | Z f |
+  |---|---|---|---|
+  | Within ±0.5 EV | 27.6% | 69.8% | 62.9% |
+  | Clipping, Auto | 3.6% | 0.2% | 2.0% |
+  | Clipping, the JPEG | 4.2% | 0.6% | 6.4% |
+
+  - The 93 Z f pairs with compensation: 60.2%.
+  - Auto clips more than 0.5% past the JPEG in 4.7% of pairs.
+  - Smart Lighting is on in 44% of pairs. No real pair gets Dehaze.
+  - Constants alone top out at about 55% (cameras equal) and 62%
+    (pooled).
+  - The camera's own exposure plus a fixed +0.58 EV scores 80.3% (68.8%
+    pooled), because the JPEG's brightness carries the camera's metering.
+    On Active D-Lighting and DRO pairs it carries their shadow lift too.
+
+### Kept as tuned
+
+The person decided (2026-12-09): Auto stays statistics-based, with the
+constants above. A camera-anchored Auto (the camera's exposure plus a
+baseline, then the same highlight hold and cap) was simulated and not
+taken:
+- **Its best score doesn't reach the target.** The best that clips no more
+  than the JPEGs reaches 61.5% (69.9% pooled).
+- **The baseline depends on the camera.** Median matched exposure: D3200
+  +0.81, NEX-3 +0.38, Z f +0.33. Active D-Lighting alone moves the Z f by
+  0.75 EV.
+- **It costs the Z f.** Its pairs without Active D-Lighting would fall from
+  68.1% to 61.1%.
+- **Even per-camera constants (forbidden) fall short.** They reach only
+  65.8% (74.6% pooled) without more clipping.
+
+The limit is Standard's shoulder, which clips sooner than the cameras'
+JPEG curves. In 19 of the 29 D3200 pairs, the JPEG sits more than 0.5 EV
+brighter than Standard can go within the clipping budget. OPEN-ITEMS: "A
+gentler highlight shoulder in Standard".
+
+### Left open (OPEN-ITEMS)
+
+- **A gentler highlight shoulder in Standard** (above).
+- **Oranges render yellower than the Nikon JPEGs** (sunsets, fire,
+  tungsten): at least 5° yellower in 61 of the 351 pairs with oranges to
+  measure, 47 of them in Matrix as well. It comes from the shared pipeline
+  (the camera matrix; the display transform's per-channel blend near
+  white), not from Standard.
+- **Standard's skies and greens:** no sky turn and no green nudge, so deep
+  clear skies read cyan beside the Nikons' ultramarine.
+- **Very dark frames are lifted far above the camera's rendering:** a
+  pre-dawn beach at +3 EV where the JPEG is at about +0.9.
+- **Manual-mode compensation:** a compensation tag that didn't change the
+  exposure is still added (one Z f frame with −5 went to −3). Reading
+  ExposureProgram isn't enough: Nikons apply compensation in Manual with
+  auto ISO, which standard EXIF can't tell.
+- **Dehaze's slope** above 0.70 is untested: the set has no hazy photo.
+- **The yardstick's limits:** the Z f's pairs without Active D-Lighting
+  are all on one firmware (1.20), and the cameras spread wider than the
+  band.
+- Not left open: the compensation ease at night, settled at 0.25.
+
+### What the default change does
+
+- **Existing edits re-render.** Settings are stored as differences from
+  the defaults, so every raw edit without a profile of its own renders in
+  Standard now. There's one user, so no migration. Auto's numbers in old
+  edits stay as they are.
+- **The render hash carries `STANDARD_VERSION`** whenever the profile is
+  Standard. So:
+  - edited raws' previews refresh;
+  - their exports and Photos pushes show as stale, which is true: they no
+    longer match;
+  - JPEG edits show stale once too (the hash changed, though Standard
+    doesn't apply to them), and re-exporting gives the same pixels;
+  - a later re-tune bumps the version the same way.
+- **AI masks re-run once on raws.** Finders, faces and Lens Blur's depth
+  see the picture with Standard's colour, and their stored results are
+  keyed by that picture.
+- **`.cube` looks stack on Standard**, as creative looks sit on a profile
+  in Adobe's apps. For a LUT made for flat input, pick Matrix.
+- **Old presets carry Matrix.** A preset saved with the Colour part
+  carries the profile explicitly, so one saved before today sets Matrix.
+  The person had none.
+- **Merge DNGs and linear-DNG exports:** their previews render at the
+  defaults, so they get Standard.
+
+### Docs updated
+
+- EDITING-SPEC: Colour science (Standard, the output gamut step), the
+  module table (rows 2, 3 and 16) and the Auto table. This replaces the
+  camera-JPEG nudge and the 99.5th-percentile rule.
+- Earlier entries amended: "Camera match profiles" (Auto picked it; the
+  look's space), "Auto", "Smart Lighting", and "Lens corrections and Auto,
+  after darktable" (exposure bias).

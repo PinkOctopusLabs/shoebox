@@ -240,7 +240,7 @@ Raw decoding goes in a new `raw` module in `shoebox-decode`, beside today's embe
 - **When a native HE decoder ships:** add it behind the same function, check it against the Adobe DNG for the same files (CFA values identical, or within the codec's rounding), then stop converting and offer to delete the cached DNGs.
 - **macOS's own raw engine (worth testing, not relied on).** Since macOS 26.4, Photos reportedly edits HE and HE\* NEFs ([BCG forum](https://bcgforums.com/goto/post?id=587961)), so Core Image's `CIRAWFilter` may decode them too. It returns demosaiced linear RGB, not the CFA, so it can't feed the Bayer denoise model or Shoebox's own demosaic. At most it's a no-install preview path for HE\* files before LibRaw's decoder ships. Test it on macOS 27 with one HE and one HE\* file before building anything on it.
 - **Going forward:** set *Photo shooting menu → RAW recording* to **Lossless compression** on the Z f, and new files need none of this.
-- **NEF + JPEG pairs.** The Z f writes a camera JPEG beside each NEF. Stack the pair in the library with the NEF on top and never edit the JPEG. It serves three purposes: the instant preview, training data for the Camera match profile (see Colour science), and a reference for Auto exposure.
+- **NEF + JPEG pairs.** The Z f writes a camera JPEG beside each NEF. Stack the pair in the library with the NEF on top and never edit the JPEG. It serves two purposes in the app, the instant preview and training data for the Camera match profile (see Colour science), and is a yardstick during development (`examples/standard_probe.rs`). As decided (2026-12-09, DECISIONS "Standard look and Auto exposure from the photo"), Auto never reads it.
 
 **Raw-domain steps, in order**
 
@@ -265,14 +265,24 @@ RCD and AMaZE have open C implementations in RawTherapee and darktable, both GPL
 
 ## Colour science
 
-Colour is where DxO's head start is largest. Plan for three levels of camera profile, a single linear Rec.2020 working space, and correct output to the MacBook's P3 display.
+Colour is where DxO's head start is largest. Plan for three levels of camera profile with one shared look on top, a single linear Rec.2020 working space, and correct output to the MacBook's P3 display.
 
 **Camera profile, in three levels**
 
-1. **Matrix (Phase 1).** Use the dual-illuminant ColorMatrix values that `rawler` provides, interpolated by the white balance's colour temperature. This gives accurate but flat colour, so pair it with a base "look" curve.
-2. **Camera match from your own JPEGs (Phase 2).** Every NEF in the archive has the Z f's own JPEG beside it, which is an unusually good training set. Fit a look (a tone curve plus a 3D LUT, or a DCP LookTable) that maps each NEF's matrix rendering to its camera JPEG, using a few hundred varied pairs and holding some back to test. The result is a "Camera Standard" profile that looks like the Z f's Picture Control, offered next to the neutral matrix. LightCraft builds its Nikon profiles from camera JPEGs the same way. Fit one per Picture Control if you change it in camera.
+1. **Matrix (Phase 1).** Use the dual-illuminant ColorMatrix values that `rawler` provides, interpolated by the white balance's colour temperature. This gives accurate but flat colour, so pair it with a base "look" curve. That base look is now Standard (below); Matrix stays as the neutral option.
+2. **Camera match from your own JPEGs (Phase 2).** Every NEF in the archive has the Z f's own JPEG beside it, which is an unusually good training set. Fit a look (a tone curve plus a 3D LUT, or a DCP LookTable) that maps each NEF's matrix rendering to its camera JPEG, using a few hundred varied pairs and holding some back to test. The result is a "Camera Standard" profile that looks like the Z f's Picture Control, offered next to the neutral matrix. It's optional: chosen in the profile menu, never by Auto. LightCraft builds its Nikon profiles from camera JPEGs the same way. Fit one per Picture Control if you change it in camera.
 3. **DCP profiles (Phase 4).** Load DNG Camera Profiles: HueSatMap and LookTable 3D tables in HSV. This lets you apply a profile you built or obtained, and is the main lever for matching a DxO "look".
 4. **Your own profile.** Shoot a ColorChecker under daylight and tungsten, then build a DCP with the open-source `dcamprof`. This beats both generic options for accuracy on your Z f.
+
+**Standard, the default look** (decided 2026-12-09, DECISIONS "Standard look and Auto exposure from the photo")
+
+- Raw photos open in **Standard**: one shared look, the same for every camera, punchy like Adobe Color (contrast, saturation, rich skies and greens). It sits on level 1's matrices; level 1's "pair it with a base look curve" now means Standard.
+- **Tone in the curve:** the display transform's curve, made steeper (Contrast 0 is Standard's contrast). Whites, Blacks, range masks and Auto follow it.
+- **Colour, scene-referred:** an Oklab stage right after the colour matrix, where a DCP's LookTable runs and before the person's colour tools. Muted colours gain chroma, rolled off towards the gamut's edge and towards black and white; skin hues gain less. Every hue term fades to nothing at grey, so greys stay grey. Calibration acts before it.
+- **Gamut at the output** (below, Display).
+- **The alternatives:** Matrix (neutral), Camera match (level 2) and DCPs (level 3), in Develop's profile menu. None of them stacks on Standard.
+- **Raws only:** finished images (JPEG, HEIC, TIFF, PNG) are already rendered and never get it.
+- Standard has no Amount slider. Vibrance and Saturation adjust on top of it.
 
 **White balance**
 
@@ -288,6 +298,7 @@ Colour is where DxO's head start is largest. Plan for three levels of camera pro
 - Ask for an `Rgba16Float` surface, set the `CAMetalLayer` colour space to Display P3 through `objc2-quartz-core` (wgpu does not expose this), and do the final Rec.2020 → P3 conversion in the display-transform shader.
 - egui's own UI widgets then also render in P3. Their sRGB colours must be converted, or accept slightly richer UI colours.
 - HDR/EDR display output is out of scope for v1.
+- **Gamut compression at the output** (2026-12-09, raws only, every profile). A colour the target can't show (P3 on screen, the export's space; the proof space when soft proofing) is pulled in by reducing its Oklab chroma at its lightness and hue. The curve is ACES 1.3's reference gamut compression. Clipping each channel instead would flatten saturated blues and turn hues.
 
 **Export colour:** use the pure-Rust `moxcms` crate, as LightCraft does, to embed the ICC profile (sRGB, Display P3, Adobe RGB or ProPhoto) and to soft-proof. The shader does the conversion; `moxcms` provides the profile bytes and verifies the result in tests.
 
@@ -298,8 +309,8 @@ Sixteen modules after demosaic cover what PhotoLab does globally. They are liste
 | # | Module | Controls | Algorithm | Replaces in PhotoLab | Phase |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Lens correction | Distortion, vignetting, CA, profile override | Lensfun models, one inverse-warp pass | DxO Optics Modules | 2 |
-| 2 | Input colour | Profile: matrix or DCP | Camera → Rec.2020 matrix, DCP HSV tables | Colour rendering | 1 / 4 |
-| 3 | Exposure | EV ±5, Auto | Linear multiply; Auto targets the 99.5th percentile | Exposure compensation | 1 |
+| 2 | Input colour | Profile: Standard (default for raws), matrix, Camera match or DCP | Camera → Rec.2020 matrix; Standard's Oklab colour stage or DCP HSV tables | Colour rendering | 1 / 4 |
+| 3 | Exposure | EV ±5, Auto | Linear multiply; Auto brings the photo's key (a trimmed, centre-weighted log-average) to a target set by how bright the scene was (EV100) plus the photographer's exposure compensation, with a soft highlight cap | Exposure compensation | 1 |
 | 4 | Geometry | Rotate, keystone V/H, auto-upright, crop, aspect | Single homography plus crop; line detection for auto | ViewPoint, Crop, Horizon | 1 / 3 |
 | 5 | Dehaze | Amount, Auto | Dark-channel prior with guided-filter transmission | ClearView Plus | 2 |
 | 6 | Local tone (Smart Light) | Strength, highlight/shadow bias | Local Laplacian pyramid on log luminance | Smart Lighting | 3 |
@@ -312,7 +323,7 @@ Sixteen modules after demosaic cover what PhotoLab does globally. They are liste
 | 13 | Sharpening | Capture radius and amount, output sharpen | Richardson–Lucy deconvolution (capture); unsharp mask (output) | Lens Sharpness, Unsharp mask | 2 |
 | 14 | Display transform | Contrast, white EV, black EV, preserve hue | Sigmoid scene → display tone mapper (AgX-style) | Base rendering | 1 |
 | 15 | Effects | Vignette, grain | Post-crop radial falloff; luminance-dependent blue-noise grain | Vignetting effect, grain | 3 |
-| 16 | Output | Display or ICC space, 8/16-bit | Rec.2020 → target matrix, transfer curve, dither | Export colour | 1 |
+| 16 | Output | Display or ICC space, 8/16-bit | Gamut compression (Oklab chroma, lightness and hue kept; raws), Rec.2020 → target matrix, transfer curve, dither | Export colour | 1 |
 
 The display transform (14) is the single biggest quality decision. A sigmoid that compresses scene-linear highlights smoothly is what makes a RAW look natural with no edits. Get it right in Phase 1, before tuning anything downstream.
 
@@ -327,16 +338,22 @@ Auto is an ordinary partial preset applied when a photo is first opened, so ever
 | Module | What Auto sets |
 | --- | --- |
 | Lens correction | On: the Z f's embedded distortion data, then Lensfun for vignetting and CA |
-| Input colour | Camera match profile, falling back to the matrix |
+| Input colour | Left as it is (Standard by default) |
 | White balance | As shot |
-| Exposure | From the 99.5th percentile, nudged towards the camera JPEG's brightness |
-| Local tone (Smart Lighting) | Slight, uniform. A spot-weighted mode biases it towards a box you drag or a detected face |
+| Exposure | From the photo: its brightness, how bright the scene was (EV100 from shutter, aperture and ISO) and the photographer's exposure compensation |
+| Local tone (Smart Lighting) | Only where the scene needs it: from how far the highlight cap held exposure back (backlit scenes) and how much of the frame is dark; 0 when neither is significant, at most 25. A spot-weighted mode biases it towards a box you drag or a detected face |
 | Dehaze | Off unless measured haze passes a threshold |
 | Denoise | Classic tier with strength scaled by ISO; AI tier queued above an ISO you choose |
 | Display transform | Default sigmoid |
 
 - Auto's values are computed from image statistics once and stored as plain numbers in the edit document, so an improved Auto never changes an old edit. Re-running Auto on a photo is an explicit action.
-- The camera JPEG makes a cheap check during development: Auto should rarely be far from it in brightness.
+- The camera JPEG makes a cheap check during development, through the yardstick (`examples/standard_probe.rs`): Auto should rarely be far from it in brightness. Auto never reads it.
+- As decided (2026-12-09, DECISIONS "Standard look and Auto exposure from the photo"), this replaces the camera-JPEG nudge and the 99.5th-percentile rule:
+  - **Key:** the photo's own brightness.
+  - **Target:** how bright the scene was, plus the photographer's exposure compensation (kept as intent, and left editable).
+  - **Cap:** a soft highlight cap, and Auto never brightens a frame into clipping it didn't have.
+  - **Profile:** Auto leaves it alone and never picks Camera match.
+  - **Tuning:** done on three cameras' raw + JPEG pairs. Auto lands within ±0.5 EV of the cameras' brightness in 53% of them (cameras counted equally; 62% pooled), short of the 80% aimed for. OPEN-ITEMS holds what's left.
 - **Learning your taste (Phase 4 option).** Once a few hundred photos have been edited in Shoebox, each edit is a training example. Train a small model from image statistics to the slider values you chose, so Auto starts from what you would have done, and stays editable.
 
 **Presets**
