@@ -669,12 +669,13 @@ fn first_look(app: &mut ShoeboxApp) {
 
 /// A profile chosen in the menu beside Auto.
 enum ProfilePick {
+    Standard,
     Matrix,
     CameraMatch,
     Dcp(shoebox_develop::edit::FileRef),
 }
 
-/// Develop's profile menu (raw photos): Matrix; Camera match when there's
+/// Develop's profile menu (raw photos): Standard; Matrix; Camera match when there's
 /// one for this camera; the DNG camera profiles in the profiles folder
 /// made for this camera; and the one the edit uses, should it be gone.
 /// Returns a new choice.
@@ -694,17 +695,29 @@ fn profile_choice(app: &ShoeboxApp, ui: &mut egui::Ui) -> Option<ProfilePick> {
     let chosen = ic.dcp.as_ref().filter(|_| ic.profile == Profile::Dcp);
     let missing = chosen.is_some_and(|r| shoebox_develop::dcp::find(r).is_none());
     let selected = match (ic.profile, chosen) {
+        (Profile::Standard, _) => "Standard".to_owned(),
+        (Profile::Matrix, _) => "Matrix".to_owned(),
         (Profile::CameraMatch, _) => "Camera match".to_owned(),
         (Profile::Dcp, Some(r)) if missing => format!("{} (missing)", r.name),
         (Profile::Dcp, Some(r)) => r.name.clone(),
-        _ => "Matrix".to_owned(),
+        // A DCP profile with no file chosen renders as the matrix.
+        (Profile::Dcp, None) => "Matrix".to_owned(),
     };
     let mut pick = None;
     egui::ComboBox::from_id_salt("input-profile")
         .selected_text(selected)
         .show_ui(ui, |ui| {
             if ui
+                .selectable_label(ic.profile == Profile::Standard, "Standard")
+                .on_hover_text("Shoebox's own look, the same for every camera")
+                .clicked()
+                && ic.profile != Profile::Standard
+            {
+                pick = Some(ProfilePick::Standard);
+            }
+            if ui
                 .selectable_label(ic.profile == Profile::Matrix, "Matrix")
+                .on_hover_text("The camera's colours as measured: neutral, flatter")
                 .clicked()
                 && ic.profile != Profile::Matrix
             {
@@ -744,7 +757,7 @@ fn profile_choice(app: &ShoeboxApp, ui: &mut egui::Ui) -> Option<ProfilePick> {
         })
         .response
         .on_hover_text(
-            "Matrix: the camera's colour, neutral. Camera match: a look fitted to this camera's own JPEGs. Or a DNG camera profile from the profiles folder",
+            "Standard: Shoebox's own look, the same for every camera. Matrix: the camera's colour, neutral. Camera match: a look fitted to this camera's own JPEGs. Or a DNG camera profile from the profiles folder",
         );
     pick
 }
@@ -2297,6 +2310,7 @@ pub fn controls(app: &mut ShoeboxApp, ui: &mut egui::Ui) {
     if let Some(p) = pick {
         use shoebox_develop::edit::Profile;
         let label = match &p {
+            ProfilePick::Standard => "Profile Standard".to_owned(),
             ProfilePick::Matrix => "Profile Matrix".to_owned(),
             ProfilePick::CameraMatch => "Profile Camera match".to_owned(),
             ProfilePick::Dcp(r) => format!("Profile {}", r.name),
@@ -2304,6 +2318,10 @@ pub fn controls(app: &mut ShoeboxApp, ui: &mut egui::Ui) {
         edit(app, "profile", label, |s| {
             let ic = &mut s.modules.input_colour;
             match p {
+                ProfilePick::Standard => {
+                    ic.profile = Profile::Standard;
+                    ic.dcp = None;
+                }
                 ProfilePick::Matrix => {
                     ic.profile = Profile::Matrix;
                     ic.dcp = None;

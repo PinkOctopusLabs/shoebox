@@ -6296,6 +6296,104 @@ fn auto_ai_denoise_from_iso() {
     }
 }
 
+/// The profile menu: raws list Standard first; picking Matrix then Standard
+/// labels the steps and sets the profile; Auto leaves the profile alone. A
+/// JPEG has no profile menu.
+#[test]
+fn the_profile_menu_offers_standard_for_raws_only() {
+    use shoebox_develop::edit::Profile;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("lib");
+    std::fs::create_dir_all(&root).unwrap();
+    let dng = shoebox_fixtures::Dng::new(600, 400);
+    let bytes = dng.write(|x, y| 1500 + ((x * 7 + y * 13) % 600) as u16 * 15);
+    std::fs::write(root.join("DSC_0020.NEF"), &bytes).unwrap();
+    let img = shoebox_fixtures::scene(8, 800, 600);
+    std::fs::write(
+        root.join("plain.jpg"),
+        shoebox_fixtures::jpeg(&img, 92).unwrap(),
+    )
+    .unwrap();
+    let p = paths(t.path(), std::slice::from_ref(&root));
+    let mut h = harness(p, egui::vec2(1400.0, 900.0));
+    settle(&mut h, Duration::from_secs(60));
+
+    h.get_by_label("DSC_0020.NEF").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::D);
+    h.run_steps(2);
+    wait_for(&mut h, Duration::from_secs(30), "develop", |a| {
+        a.develop_ready()
+    });
+    // Opening a raw runs Auto (a step of its own, first).
+    wait_for(&mut h, Duration::from_secs(30), "auto on open", |a| {
+        a.develop_doc()
+            .is_some_and(|d| d.history().first().is_some_and(|s| s.label == "Auto"))
+    });
+    h.run_steps(3);
+    let profile = |h: &Harness<'_, ShoeboxApp>| {
+        h.state()
+            .develop_doc()
+            .unwrap()
+            .settings()
+            .modules
+            .input_colour
+            .profile
+    };
+    let last_label = |h: &Harness<'_, ShoeboxApp>| {
+        let d = h.state().develop_doc().unwrap();
+        d.history().last().unwrap().label.clone()
+    };
+    // The menu's accessible label is its hover text.
+    let open = |h: &mut Harness<'_, ShoeboxApp>| {
+        h.get_by_label_contains("Standard: Shoebox").click();
+        h.run_steps(3);
+    };
+    open(&mut h);
+    let standard = h.get_by_label("Standard").rect();
+    let matrix = h.get_by_label("Matrix").rect();
+    assert!(standard.min.y < matrix.min.y, "Standard comes first");
+    // Matrix is current, so picking it does nothing; pick Standard.
+    h.get_by_label("Standard").click();
+    h.run_steps(3);
+    assert_eq!(profile(&h), Profile::Standard);
+    assert_eq!(last_label(&h), "Profile Standard");
+    // Back to Matrix, then Standard again.
+    open(&mut h);
+    h.get_by_label("Matrix").click();
+    h.run_steps(3);
+    assert_eq!(profile(&h), Profile::Matrix);
+    // Consecutive profile picks fold into one step, and this one is back
+    // where it began, so it's gone.
+    assert_eq!(last_label(&h), "Auto");
+    open(&mut h);
+    h.get_by_label("Standard").click();
+    h.run_steps(3);
+    assert_eq!(profile(&h), Profile::Standard);
+    assert_eq!(last_label(&h), "Profile Standard");
+    // Auto never sets the profile.
+    let steps = h.state().develop_doc().unwrap().history().len();
+    // The button; the history lists an "Auto" step too.
+    h.query_all_by_label("Auto").last().unwrap().click();
+    // (It may find nothing to change, so no new step is waited for.)
+    h.run_steps(10);
+    assert!(h.state().develop_doc().unwrap().history().len() >= steps);
+    assert_eq!(profile(&h), Profile::Standard);
+
+    // A JPEG: no profile menu.
+    h.key_press(egui::Key::G);
+    h.run_steps(2);
+    h.get_by_label("plain.jpg").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::D);
+    h.run_steps(2);
+    wait_for(&mut h, Duration::from_secs(30), "develop jpeg", |a| {
+        a.develop_ready()
+    });
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Standard: Shoebox").is_none());
+}
+
 /// Colour grading: pick Shadows, click right of the wheel's middle: a
 /// red-ish hue (Oklab 0°) at part saturation, one step.
 #[test]
