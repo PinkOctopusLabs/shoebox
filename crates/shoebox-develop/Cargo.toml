@@ -46,6 +46,9 @@ criterion = "0.8.2"
 epaint_default_fonts = "0.37.0"
 png = "0.18.1"
 serde_json = "1.0.154"
+# The examples read EXIF as the app does (shoebox-core doesn't depend on
+# this crate).
+shoebox-core = { path = "../shoebox-core" }
 shoebox-fixtures = { path = "../shoebox-fixtures" }
 shoebox-ml.workspace = true
 tempfile = "3.27.0"

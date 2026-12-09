@@ -1,4 +1,5 @@
-//! Render raw files through the CPU reference pipe with default settings:
+//! Render raw files through the CPU reference pipe with default settings
+//! and the matrix profile:
 //! `cargo run --release -p shoebox-develop --example develop_probe -- <out dir> <file>...`
 //! A High efficiency NEF goes through Adobe DNG Converter first (cached in
 //! `<out dir>/cache`). Writes `<name>.png` (sRGB) and prints stage timings.
@@ -8,7 +9,8 @@
 //! for lens corrections; `SHOEBOX_EDIT` takes any settings as JSON (as an edit document stores
 //! them, e.g. `{"modules":{"clarity":{"amount":40}}}`) before those; with
 //! `SHOEBOX_GPU=1` the live pipe also runs on the GPU and the largest
-//! difference from the CPU render is printed.
+//! difference from the CPU render is printed; `SHOEBOX_AUTO=1` applies
+//! Auto (its shot from the file's EXIF; `SHOEBOX_ISO` for noise reduction).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::Path;
@@ -16,7 +18,7 @@ use std::time::Instant;
 
 use shoebox_develop::cpu::{self, Options, Target};
 use shoebox_develop::dng::{Converter, DngCache, needs_dng};
-use shoebox_develop::edit::Settings;
+use shoebox_develop::edit::{Profile, Settings};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -43,10 +45,21 @@ fn main() {
         let t_conv = t.elapsed();
         let raw = shoebox_decode::raw::decode_path(&source).unwrap();
         let t_dec = t.elapsed();
-        let mut s = std::env::var("SHOEBOX_EDIT").map_or_else(
-            |_| Settings::default(),
-            |j| Settings::from_value(&serde_json::from_str(&j).unwrap()).unwrap(),
-        );
+        // The matrix unless `SHOEBOX_EDIT` names a profile (not left to the
+        // default).
+        let edit: Option<serde_json::Value> = std::env::var("SHOEBOX_EDIT")
+            .ok()
+            .map(|j| serde_json::from_str(&j).unwrap());
+        let mut s = edit
+            .as_ref()
+            .map_or_else(Settings::default, |v| Settings::from_value(v).unwrap());
+        if edit
+            .as_ref()
+            .and_then(|v| v.pointer("/modules/input_colour/profile"))
+            .is_none()
+        {
+            s.modules.input_colour.profile = Profile::Matrix;
+        }
         let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
         if let Some(v) = env("SHOEBOX_EV") {
             s.modules.exposure.ev = v;
@@ -80,23 +93,20 @@ fn main() {
             })
         });
         let src = cpu::demosaic(&raw, &s.modules.raw, o.long_edge).with_lens(shot);
-        // `SHOEBOX_AUTO=1`: Auto's measurements (with the embedded camera
-        // JPEG) and settings, printed and used.
+        // `SHOEBOX_AUTO=1`: Auto's measurements (with the shot from the
+        // file's EXIF, as the app reads it) and settings, printed and used.
         if std::env::var("SHOEBOX_AUTO").is_ok_and(|v| v == "1") {
-            let jpeg = shoebox_decode::render(
-                shoebox_decode::Format::Nef,
-                &bytes,
-                Some(512),
-                1,
-                shoebox_decode::Target::Srgb,
-            )
-            .ok();
-            let stats = shoebox_develop::auto::measure(&raw, &src, jpeg.as_ref());
+            let info = shoebox_core::exif::read(&bytes);
+            let shot = shoebox_develop::auto::Shot {
+                ev100: info.ev100().map(|v| v as f32),
+                compensation: shoebox_core::exif::exposure_bias(&bytes).unwrap_or(0.0) as f32,
+            };
+            let stats = shoebox_develop::auto::measure(&raw, &src, &shot);
             let iso = std::env::var("SHOEBOX_ISO")
                 .ok()
                 .and_then(|v| v.parse().ok());
             s = shoebox_develop::auto::settings(&s, &stats, iso, src.lens.is_some(), None);
-            println!("auto: {stats:?}");
+            println!("auto: {shot:?} {stats:?}");
             println!("      {}", s.to_value());
         }
         let frame = cpu::frame(&raw, &src, &s, &o);

@@ -18,7 +18,7 @@ use shoebox_develop::colour;
 use shoebox_develop::cpu::{self, Options};
 use shoebox_develop::dng::{Converter, DngCache, needs_dng};
 use shoebox_develop::edit::Settings;
-use shoebox_develop::profile::{Fitter, Lut3, Profile, SIZE};
+use shoebox_develop::profile::{Fitter, Lut3, Profile, SIZE, jpeg_ev};
 
 const SIDE: u32 = 320;
 
@@ -78,10 +78,11 @@ fn sample(nef: &Path, jpg: &Path, cache: &DngCache) -> Option<Sample> {
         shoebox_decode::Target::Srgb,
     )
     .ok()?;
-    // Exposure matched to the JPEG (Auto's measurement).
-    let stats = shoebox_develop::auto::measure(&raw, &src, Some(&cam));
+    // The matrix (named, not left to the default), at the exposure that
+    // matches the JPEG's median.
     let mut s = Settings::default();
-    s.modules.exposure.ev = f64::from(stats.camera_ev.unwrap_or(0.0));
+    s.modules.input_colour.profile = shoebox_develop::edit::Profile::Matrix;
+    s.modules.exposure.ev = f64::from(jpeg_ev(&raw, &src, &s, &cam));
     let f = cpu::frame(&raw, &src, &s, &Options::default());
     let small = cpu::maps::small(&src.rgb);
     let (w, h) = (small.width, small.height);

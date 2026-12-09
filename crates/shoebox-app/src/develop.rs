@@ -958,10 +958,15 @@ fn prepare(
             ..(**shot).clone()
         })
     });
-    // For Auto (when preparing for Develop): the camera's own JPEG (a
-    // DNG's preview).
-    let camera_jpeg = long_edge.and_then(|_| {
-        shoebox_decode::render(r.format, &bytes, Some(512), 1, shoebox_decode::Target::Srgb).ok()
+    // For Auto (when preparing for Develop): how the photo was taken, from
+    // its EXIF (an HDR merge carries its reference frame's, in whose units
+    // its data is).
+    let shot = long_edge.map(|_| {
+        let info = shoebox_core::exif::read(&bytes);
+        shoebox_develop::auto::Shot {
+            ev100: info.ev100().map(|v| v as f32),
+            compensation: shoebox_core::exif::exposure_bias(&bytes).unwrap_or(0.0) as f32,
+        }
     });
     drop(bytes);
     let mut raw = shoebox_decode::raw::decode_path(&source).map_err(|e| e.to_string())?;
@@ -982,7 +987,7 @@ fn prepare(
         }
     }
     raw.data = Vec::new();
-    let auto = long_edge.map(|_| shoebox_develop::auto::measure(&raw, &src, camera_jpeg.as_ref()));
+    let auto = shot.map(|shot| shoebox_develop::auto::measure(&raw, &src, &shot));
     Ok(Some(Ready {
         id: r.id,
         raw: r.raw.clone(),

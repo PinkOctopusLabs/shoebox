@@ -436,12 +436,15 @@ fn develop_renders_an_hdr_dng_and_auto_brings_it_down() {
         window[1] > room[1] && window[1] < 1.0,
         "{window:?} {room:?}"
     );
-    // Auto measures the highlights and turns exposure down for them, within
-    // its two stops.
-    let stats = shoebox_develop::auto::measure(&raw, &src, None);
+    // Auto turns exposure down for the window, within its ±3 stops. The
+    // window is a third of the frame, inside the key's trimmed range, so
+    // the key itself sits about two stops above grey (Auto: −2.1) and the
+    // highlight cap has nothing to add; Auto has no two-stop limit now.
+    let shot = shoebox_develop::auto::Shot::default();
+    let stats = shoebox_develop::auto::measure(&raw, &src, &shot);
     let auto = shoebox_develop::auto::settings(&s, &stats, Some(400), false, None);
     let ev = auto.modules.exposure.ev;
-    assert!((-2.0..0.0).contains(&ev), "{ev}");
+    assert!((-3.0..0.0).contains(&ev), "{ev}: {stats:?}");
 }
 
 /// macOS's raw engine reads the float DNG from its raw data.

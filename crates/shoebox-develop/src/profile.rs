@@ -112,6 +112,48 @@ pub fn has(model: &str) -> bool {
     find(model).is_some()
 }
 
+/// The exposure slider value at which the median of the render's shown
+/// luminance matches the camera JPEG's (`jpeg`, sRGB), rendered with `s`
+/// (its profile picks the curve matched; its own exposure is ignored).
+/// For fitting at the JPEG's brightness (`examples/camera_match.rs`) and
+/// for measuring Auto against it in development: Auto never reads the
+/// camera's JPEG.
+pub fn jpeg_ev(
+    raw: &shoebox_decode::raw::RawImage,
+    src: &crate::cpu::Demosaiced,
+    s: &crate::edit::Settings,
+    jpeg: &shoebox_decode::Rgb8,
+) -> f32 {
+    use crate::{auto, cpu};
+    let mut s = s.clone();
+    s.modules.exposure.ev = 0.0;
+    let f = cpu::frame(raw, src, &s, &cpu::Options::default());
+    let mut ys: Vec<f32> = auto::scene_values(&f, src)
+        .iter()
+        .map(|(p, _)| auto::luma(*p, f.look.luma).max(0.0))
+        .collect();
+    let mut l: Vec<f32> = jpeg
+        .px
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| {
+            let c = p.map(|v| cpu::srgb_eotf(f32::from(v) / 255.0));
+            0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        })
+        .collect();
+    if ys.is_empty() || l.is_empty() {
+        return 0.0;
+    }
+    ys.sort_by(f32::total_cmp);
+    l.sort_by(f32::total_cmp);
+    let p50 = ys[ys.len() / 2].max(1e-6);
+    let target = cpu::srgb_oetf(l[l.len() / 2]);
+    // A grey at the median, shown (the curve is monotone in it).
+    let shown = |ev: f32| cpu::display_pixel(&f.display, [p50 * 2f32.powf(ev); 3])[1];
+    auto::solve(shown, target, -8.0, 8.0)
+}
+
 /// Load and register every profile in a folder (`*.json`).
 pub fn load_dir(dir: &std::path::Path) -> usize {
     let Ok(rd) = std::fs::read_dir(dir) else {

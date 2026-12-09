@@ -828,7 +828,6 @@ pub fn run_auto(app: &mut ShoeboxApp) {
         };
         shoebox_develop::lens::grid(shot, &on, size.0, size.1).is_some()
     });
-    let profile = shoebox_develop::auto::profile_for(&ready.meta.model);
     // AI denoise from the chosen ISO (Settings → Raw), for raw data only.
     let ai_from = app
         .settings
@@ -836,10 +835,6 @@ pub fn run_auto(app: &mut ShoeboxApp) {
         .filter(|_| ready.src.referred == cpu::Referred::Scene && ready.meta.is_mosaic());
     edit(app, "auto", "Auto".into(), |s| {
         *s = shoebox_develop::auto::settings(s, &stats, iso, lens, ai_from);
-        // A DNG camera profile someone chose stays.
-        if s.modules.input_colour.profile != shoebox_develop::edit::Profile::Dcp {
-            s.modules.input_colour.profile = profile;
-        }
     });
 }
 

@@ -6365,6 +6365,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "shoebox-core",
  "shoebox-decode",
  "shoebox-fixtures",
  "shoebox-ml",
