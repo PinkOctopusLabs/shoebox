@@ -1266,11 +1266,16 @@ impl Settings {
     }
 }
 
-/// The hash behind [`EditDoc::render_hash`]: the process version, Standard's
-/// own version while the profile is Standard, and the rendered settings.
+/// The hash behind [`EditDoc::render_hash`]: the process version, the
+/// output gamut step's version (every edit: it changes every raw render,
+/// whatever the profile), Standard's own version while the profile is
+/// Standard, and the rendered settings. The settings can't tell a raw from
+/// a finished image, so a JPEG edit's hash carries both versions too: a
+/// bump marks its exports stale, though they render the same.
 fn hash_of(process_version: u32, s: &Settings) -> String {
     let mut v = serde_json::json!({
         "process_version": process_version,
+        "gamut": crate::cpu::gamut::VERSION,
         "settings": rendered(s),
     });
     if s.modules.input_colour.profile == Profile::Standard {
@@ -1453,9 +1458,10 @@ impl EditDoc {
         &self.settings
     }
 
-    /// A hash of what decides the rendered image (process version and
-    /// settings, not history or names): equal hashes render the same, so
-    /// it keys rendered previews and tells a stale export.
+    /// A hash of what decides the rendered image (process version, the
+    /// output gamut step's and Standard's versions, and settings; not
+    /// history or names): equal hashes render the same, so it keys
+    /// rendered previews and tells a stale export.
     pub fn render_hash(&self) -> String {
         hash_of(self.process_version, &self.settings)
     }

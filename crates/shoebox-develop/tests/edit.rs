@@ -2,26 +2,80 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use serde_json::json;
+use shoebox_develop::cpu::gamut;
 use shoebox_develop::edit::{
-    EditDoc, EditError, PROCESS_VERSION, Profile, SCHEMA, Settings, Source, WbMode,
+    EditDoc, EditError, FileRef, PROCESS_VERSION, Profile, SCHEMA, Settings, Source, WbMode,
 };
+use shoebox_develop::standard::STANDARD_VERSION;
+
+/// The render hash of `s` as `hash_of` builds it, with the output gamut
+/// step's version `gamut` (None: left out) and Standard's `standard`.
+fn hash_with(s: &Settings, gamut: Option<u32>, standard: Option<u32>) -> String {
+    let mut v = json!({ "process_version": PROCESS_VERSION, "settings": s.to_value() });
+    if let Some(g) = gamut {
+        v["gamut"] = json!(g);
+    }
+    if let Some(k) = standard {
+        v["standard"] = json!(k);
+    }
+    blake3::hash(&serde_json::to_vec(&v).unwrap())
+        .to_hex()
+        .to_string()
+}
 
 #[test]
 fn standard_carries_its_version_into_the_hash() {
     let mut s = Settings::default();
     s.modules.input_colour.profile = Profile::Standard;
-    let without = blake3::hash(
-        &serde_json::to_vec(&json!({
-            "process_version": PROCESS_VERSION, "settings": s.to_value(),
-        }))
-        .unwrap(),
-    )
-    .to_hex()
-    .to_string();
-    assert_ne!(EditDoc::settings_hash(&s), without);
+    let got = EditDoc::settings_hash(&s);
+    assert_eq!(
+        got,
+        hash_with(&s, Some(gamut::VERSION), Some(STANDARD_VERSION))
+    );
+    assert_ne!(got, hash_with(&s, Some(gamut::VERSION), None));
+    // A bump of Standard's version changes the hash.
+    assert_ne!(
+        got,
+        hash_with(&s, Some(gamut::VERSION), Some(STANDARD_VERSION + 1))
+    );
     let mut m = s.clone();
     m.modules.input_colour.profile = Profile::Matrix;
-    assert_ne!(EditDoc::settings_hash(&s), EditDoc::settings_hash(&m));
+    assert_ne!(got, EditDoc::settings_hash(&m));
+}
+
+/// The output gamut step changes every raw render, whatever the profile,
+/// so every edit's hash carries its version, and a bump changes it.
+#[test]
+fn every_profile_carries_the_output_gamut_version() {
+    let mut camera_match = Settings::default();
+    camera_match.modules.input_colour.profile = Profile::CameraMatch;
+    let mut dcp = Settings::default();
+    dcp.modules.input_colour.profile = Profile::Dcp;
+    dcp.modules.input_colour.dcp = Some(FileRef {
+        name: "Test Sensor Landscape.dcp".into(),
+        blake3: "ab".repeat(32),
+    });
+    let mut matrix = Settings::default();
+    matrix.modules.input_colour.profile = Profile::Matrix;
+    for (name, s) in [
+        ("camera match", &camera_match),
+        ("dcp", &dcp),
+        ("matrix", &matrix),
+    ] {
+        let got = EditDoc::settings_hash(s);
+        assert_eq!(got, hash_with(s, Some(gamut::VERSION), None), "{name}");
+        assert_ne!(got, hash_with(s, None, None), "{name}");
+        assert_ne!(
+            got,
+            hash_with(s, Some(gamut::VERSION + 1), None),
+            "{name}: a bump must change the hash"
+        );
+    }
+    // Two edits differing only in profile hash apart.
+    assert_ne!(
+        EditDoc::settings_hash(&camera_match),
+        EditDoc::settings_hash(&dcp)
+    );
 }
 
 fn doc() -> EditDoc {

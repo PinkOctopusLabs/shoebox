@@ -14,9 +14,20 @@
 //!
 //! The GPU does the same steps (`gamut_compress` in `develop.wgsl`), with
 //! the same number of bisection steps.
+//!
+//! [`VERSION`] goes into every edit's render hash, whatever its profile:
+//! this step changes Matrix, Camera match and DCP renders as well as
+//! Standard's.
 
 use super::look::{self, LAB_TO_LMS, LMS_TO_LAB};
 use super::mul3;
+
+/// Bumped when this step's rendering changes: [`KNEE`], [`LIMIT`],
+/// [`POWER`] or the method. Part of every edit's render hash (the hash
+/// can't tell a raw from a finished image, so JPEG edits' hashes change
+/// with it too, though the step never touches them). `tests/standard.rs`
+/// snapshots the constants with it.
+pub const VERSION: u32 = 1;
 
 /// Relative chroma below which a colour is left alone.
 pub const KNEE: f32 = 0.9;

@@ -41,6 +41,7 @@ fn raws_open_in_standard() {
     assert!(Settings::default().to_value().get("modules").is_none());
     let bare = serde_json::json!({
         "process_version": shoebox_develop::edit::PROCESS_VERSION,
+        "gamut": shoebox_develop::cpu::gamut::VERSION,
         "settings": {},
     });
     let bare = blake3::hash(&serde_json::to_vec(&bare).unwrap())
@@ -415,5 +416,73 @@ fn range_masks_read_standards_colour() {
         rel > bare[1] / bare[0] + 1e-3,
         "{rel} vs bare {}",
         bare[1] / bare[0]
+    );
+}
+
+/// Equal render hashes must render the same, so a change to a tuned
+/// constant needs its version bumped (Standard's, or the output gamut
+/// step's): this snapshot fails when a constant moves without its version.
+/// To change one: bump the version, then update the snapshot here.
+#[test]
+fn versions_follow_the_tuned_constants() {
+    use shoebox_develop::cpu::gamut;
+    type StandardConstants = (
+        f64,
+        f32,
+        (f32, f32),
+        (f32, f32),
+        (f32, f32),
+        (f32, f32, f32),
+        (f32, f32, f32),
+    );
+    let standard_now: (u32, StandardConstants) = (
+        standard::STANDARD_VERSION,
+        (
+            standard::CONTRAST,
+            standard::GAIN,
+            standard::ROLL,
+            standard::DARK,
+            standard::LIGHT,
+            standard::SKIN,
+            standard::SKY,
+        ),
+    );
+    let standard_snapshot: (u32, StandardConstants) = (
+        1,
+        (
+            50.0,
+            1.5,
+            (0.15, 0.6),
+            (0.0, 0.25),
+            (0.9, 1.2),
+            (50.0, 35.0, 0.45),
+            (235.0, 40.0, 0.0),
+        ),
+    );
+    if standard_now.1 != standard_snapshot.1 {
+        assert_ne!(
+            standard_now.0, standard_snapshot.0,
+            "Standard's constants changed but STANDARD_VERSION is still {}: bump it \
+             (old previews and exports would keep their hash), then update this snapshot",
+            standard_now.0
+        );
+    }
+    assert_eq!(
+        standard_now, standard_snapshot,
+        "STANDARD_VERSION was bumped: update this snapshot to the new constants and version"
+    );
+    let gamut_now = (gamut::VERSION, (gamut::KNEE, gamut::LIMIT, gamut::POWER));
+    let gamut_snapshot = (1, (0.9, 1.5, 1.2));
+    if gamut_now.1 != gamut_snapshot.1 {
+        assert_ne!(
+            gamut_now.0, gamut_snapshot.0,
+            "the output gamut step's constants changed but gamut::VERSION is still {}: bump \
+             it (old previews and exports would keep their hash), then update this snapshot",
+            gamut_now.0
+        );
+    }
+    assert_eq!(
+        gamut_now, gamut_snapshot,
+        "gamut::VERSION was bumped: update this snapshot to the new constants and version"
     );
 }
