@@ -79,6 +79,11 @@ pub const MAX_HOLD: f32 = 1.5;
 /// A pixel is dark as shown below this display value (2.2-encoded, about
 /// L* 17; two stops under mid grey through Standard's curve).
 pub const DARK_SHOWN: f32 = 0.18;
+/// Pixels below this (of raw white, balanced camera values before the
+/// colour matrix; 12 stops down, about nine under mid grey) are noise or
+/// black, not shadow: they never count as dark, so a black frame gives
+/// Smart Lighting nothing to lift.
+pub const NOISE_FLOOR: f32 = 1.0 / 4096.0;
 /// Smart Lighting's strength at most.
 pub const SL_MAX: f32 = 40.0;
 /// Log luminance's floor (so a black frame stays finite).
@@ -280,10 +285,14 @@ pub fn measure(raw: &RawImage, src: &Demosaiced, shot: &Shot) -> Stats {
     // compensation (the photographer chose dark).
     let (mut dark_w, mut all_w) = (0.0f64, 0.0f64);
     let gain = 2f32.powf(exposure_ev);
+    // The floor in scene units: raw white's luminance through the colour
+    // matrix, times NOISE_FLOOR.
+    let floor_scene = NOISE_FLOOR * luma(cpu::mul3(&f.colour, [1.0; 3]), f.look.luma);
     for (p, [dx, dy]) in &px {
         let w = f64::from(1.0 - 0.5 * (dx * dx + dy * dy).min(1.0));
         all_w += w;
-        if curve.apply(luma(*p, f.look.luma).max(0.0) * gain) < DARK_SHOWN {
+        let y = luma(*p, f.look.luma).max(0.0);
+        if y > floor_scene && curve.apply(y * gain) < DARK_SHOWN {
             dark_w += w;
         }
     }
@@ -292,9 +301,11 @@ pub fn measure(raw: &RawImage, src: &Demosaiced, shot: &Shot) -> Stats {
     } else {
         0.0
     };
+    // No highlights above the noise (a black frame) hold nothing back.
+    let hold_signal = if m99 > floor_scene { hold } else { 0.0 };
     let down = smoothstep(0.0, 1.5, -ec);
     let smart_lighting = SL_MAX
-        * smoothstep(0.25, 1.25, hold)
+        * smoothstep(0.25, 1.25, hold_signal)
             .max(smoothstep(0.2, 0.5, dark_share) * (1.0 - dim) * (1.0 - down));
     // Haze lifts the darkest channel everywhere: its median against the
     // highlights. (Clear scenes have dark shadows somewhere in every colour;

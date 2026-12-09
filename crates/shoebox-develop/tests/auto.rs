@@ -340,11 +340,8 @@ fn smart_lighting_leaves_night_alone() {
 fn smart_lighting_rises_with_deep_shadow_in_daylight() {
     // Half the frame in deep shadow (0.06× grey), half in sun, nothing
     // bright; a daylight exposure.
-    let (shade, sun) = (paint(FOLIAGE, 0.06), paint(SKY, 1.0));
     let s = auto(
-        &scene(W, H, |x, y| {
-            textured(if y < H / 2 { shade } else { sun }, 0.25, x, y)
-        }),
+        &shadow_scene(),
         Shot {
             ev100: Some(13.0),
             compensation: 0.0,
@@ -354,6 +351,77 @@ fn smart_lighting_rises_with_deep_shadow_in_daylight() {
     assert!(s.target_ev - s.highlights_ev < 0.5, "held: {s:?}");
     assert!(s.dark_share > 0.3, "{s:?}");
     assert!(s.smart_lighting >= 20.0, "{s:?}");
+}
+
+/// Half the frame in deep shadow (0.06x grey), half in sun.
+fn shadow_scene() -> (RawImage, Demosaiced) {
+    let (shade, sun) = (paint(FOLIAGE, 0.06), paint(SKY, 1.0));
+    scene(W, H, |x, y| {
+        textured(if y < H / 2 { shade } else { sun }, 0.25, x, y)
+    })
+}
+
+#[test]
+fn smart_lighting_dims_with_the_scene() {
+    // The same shadows in a dim scene (EV100 3): the dark is meant.
+    let s = auto(
+        &shadow_scene(),
+        Shot {
+            ev100: Some(3.0),
+            compensation: 0.0,
+        },
+    );
+    assert!(s.dark_share > 0.3 && s.smart_lighting <= 5.0, "{s:?}");
+}
+
+#[test]
+fn smart_lighting_yields_to_negative_compensation() {
+    // Bright daylight, shadows, and the photographer asked for -3.
+    let s = auto(
+        &shadow_scene(),
+        Shot {
+            ev100: Some(13.0),
+            compensation: -3.0,
+        },
+    );
+    assert!(s.dark_share > 0.3 && s.smart_lighting <= 5.0, "{s:?}");
+}
+
+#[test]
+fn smart_lighting_from_the_hold_alone() {
+    // A thin strip of sky 13 stops over (held back a stop and a half)
+    // over a bright foreground (a bright scene, so the key goes up) that is
+    // not dark as shown: only the hold fires.
+    let (sky, ground) = (paint([0.9, 0.95, 1.0], 8192.0), paint(FOLIAGE, 64.0));
+    let line = (0.06 * H as f32) as usize;
+    let s = auto(
+        &scene(W, H, |x, y| {
+            if y < line {
+                sky
+            } else {
+                textured(ground, 0.5, x, y)
+            }
+        }),
+        Shot {
+            ev100: Some(13.0),
+            compensation: 0.0,
+        },
+    );
+    assert!(s.target_ev - s.exposure_ev >= 1.25, "held: {s:?}");
+    assert!(s.dark_share < 0.2, "{s:?}");
+    assert!(s.smart_lighting >= 30.0, "{s:?}");
+}
+
+#[test]
+fn smart_lighting_ignores_a_black_frame() {
+    let s = auto(
+        &scene(W, H, |_, _| [0.0; 3]),
+        Shot {
+            ev100: Some(13.0),
+            compensation: 0.0,
+        },
+    );
+    assert!(s.smart_lighting == 0.0 && s.dark_share == 0.0, "{s:?}");
 }
 
 #[test]
