@@ -259,6 +259,8 @@ struct Pair {
     lens_matched: bool,
     /// The JPEG is a crop of the raw's frame (another aspect).
     cropped: bool,
+    /// The camera JPEG is the NEF's own (JpgFromRaw), not a sibling file.
+    embedded: bool,
     jpeg_ev_std: f32,
     jpeg_ev_mat: f32,
     auto_ev: f32,
@@ -298,11 +300,17 @@ fn to_rgb8(img: &cpu::raw::Rgb) -> Rgb8 {
 /// Render `s` (lens corrections on) at the exposure matching `jpeg`'s
 /// median; the image as 8-bit sRGB, the exposure and whether a lens grid
 /// was found.
-fn render(inp: &Input, src: &cpu::Demosaiced, profile: Profile, jpeg: &Rgb8) -> (Rgb8, f32, bool) {
+fn render(
+    inp: &Input,
+    src: &cpu::Demosaiced,
+    ev_src: &cpu::Demosaiced,
+    profile: Profile,
+    jpeg: &Rgb8,
+) -> (Rgb8, f32, bool) {
     let mut s = Settings::default();
     s.modules.input_colour.profile = profile;
     s.modules.lens.enabled = true;
-    let ev = jpeg_ev(&inp.raw, src, &s, jpeg);
+    let ev = jpeg_ev(&inp.raw, ev_src, &s, jpeg);
     s.modules.exposure.ev = f64::from(ev);
     let o = Options {
         long_edge: Some(LONG_EDGE),
@@ -317,11 +325,12 @@ fn render(inp: &Input, src: &cpu::Demosaiced, profile: Profile, jpeg: &Rgb8) -> 
 }
 
 /// Run one pair; `sheet` receives Standard's render and the resized JPEG.
-fn run_pair(
+fn run_one(
     name: &str,
     style: &str,
     inp: &Input,
     jpeg_full: &Rgb8,
+    embedded: bool,
     sheet: Option<&Path>,
 ) -> Result<Pair, String> {
     let src =
@@ -332,6 +341,11 @@ fn run_pair(
         std::mem::swap(&mut w, &mut h);
     }
     let (jw, jh) = (jpeg_full.width, jpeg_full.height);
+    if embedded && jw < w && jh < h {
+        return Err(format!(
+            "the NEF's own JPEG ({jw}×{jh}) is smaller than the proxy ({w}×{h})"
+        ));
+    }
     let (ja, ra) = (f64::from(jw) / f64::from(jh), f64::from(w) / f64::from(h));
     // A JPEG shot in another aspect (the NEX-3's 16:9) is the middle of the
     // raw's frame: both are cut to the JPEG's shape. A turned one isn't.
@@ -353,8 +367,27 @@ fn run_pair(
     } else {
         jpeg_full.resize(cw, ch)
     };
-    let (std_full, ev_std, grid) = render(inp, &src, Profile::Standard, &jpeg);
-    let (mat_full, ev_mat, _) = render(inp, &src, Profile::Matrix, &jpeg);
+    // The exposure truth compares like with like: on a crop, over the same
+    // middle of the source (no lens grid, whose positions are the frame's).
+    let cropped_src = cropped.then(|| {
+        let (sw, sh) = (src.rgb.width, src.rgb.height);
+        let (cx, cy) = if inp.orientation >= 5 {
+            (ch as usize, cw as usize)
+        } else {
+            (cw as usize, ch as usize)
+        };
+        let (x0, y0) = ((sw - cx) / 2, (sh - cy) / 2);
+        let mut rgb = cpu::Rgb::new(cx, cy);
+        for y in 0..cy {
+            let from = ((y0 + y) * sw + x0) * 3;
+            rgb.data[y * cx * 3..(y + 1) * cx * 3]
+                .copy_from_slice(&src.rgb.data[from..from + cx * 3]);
+        }
+        cpu::Demosaiced::new(rgb, src.as_shot, src.referred)
+    });
+    let ev_src = cropped_src.as_ref().unwrap_or(&src);
+    let (std_full, ev_std, grid) = render(inp, &src, ev_src, Profile::Standard, &jpeg);
+    let (mat_full, ev_mat, _) = render(inp, &src, ev_src, Profile::Matrix, &jpeg);
     // A black (or white) JPEG's median can't be matched: the search ends at
     // its limit, and the pair says nothing about the look.
     if ev_std.abs() > 7.9 || ev_mat.abs() > 7.9 {
@@ -399,6 +432,7 @@ fn run_pair(
         compensation: inp.shot.compensation,
         lens_matched: grid,
         cropped,
+        embedded,
         jpeg_ev_std: ev_std,
         jpeg_ev_mat: ev_mat,
         auto_ev,
@@ -460,6 +494,32 @@ fn centre(i: &Rgb8, w: u32, h: u32) -> Rgb8 {
         px.extend_from_slice(&i.px[at..at + w as usize * 3]);
     }
     Rgb8::new(w, h, px).expect("a crop")
+}
+
+/// Run one pair: the sibling JPEG where it is the same photo, else the
+/// NEF's own. `notes` are why earlier candidates were dropped.
+fn run_pair(
+    name: &str,
+    style: &str,
+    inp: &Input,
+    candidates: &[(bool, Rgb8)],
+    mut notes: Vec<String>,
+    sheet: Option<&Path>,
+) -> Result<Pair, String> {
+    for (embedded, jpeg) in candidates {
+        match run_one(name, style, inp, jpeg, *embedded, sheet) {
+            Ok(p) => return Ok(p),
+            Err(e) => notes.push(format!(
+                "{}: {e}",
+                if *embedded {
+                    "embedded JPEG"
+                } else {
+                    "sibling JPEG"
+                }
+            )),
+        }
+    }
+    Err(notes.join("; "))
 }
 
 fn write_sheet(dir: &Path, name: &str, ours: &Rgb8, jpeg: &Rgb8) -> std::io::Result<()> {
@@ -588,13 +648,16 @@ fn style_of(styles: &BTreeMap<String, String>, dir: &Path, raw: &Path, jpg: &Pat
     String::new()
 }
 
+/// A pair's raw, its camera JPEG candidates (embedded or not) and why earlier ones were dropped.
+type Loaded = (Input, Vec<(bool, Rgb8)>, Vec<String>);
+
 /// A pair's inputs from its files.
 fn load(
     raw_path: &Path,
     jpg: &Path,
     cache: &DngCache,
     converter: Option<&Converter>,
-) -> Result<(Input, Rgb8), String> {
+) -> Result<Loaded, String> {
     let bytes = std::fs::read(raw_path).map_err(|e| format!("reading the raw: {e}"))?;
     let source = if needs_dng(&bytes) {
         let c = converter.ok_or("a High efficiency NEF and no Adobe DNG Converter")?;
@@ -626,7 +689,24 @@ fn load(
         ev100: info.ev100().map(|v| v as f32),
         compensation: shoebox_core::exif::exposure_bias(&bytes).unwrap_or(0.0) as f32,
     };
+    // The NEF's own largest JPEG: the camera's render, with the Picture
+    // Control, turned as the raw is.
+    let embedded = shoebox_decode::nef::jpg_from_raw(&bytes)
+        .ok()
+        .flatten()
+        .and_then(|r| {
+            shoebox_decode::render(
+                Format::Jpeg,
+                &bytes[r],
+                Some(LONG_EDGE * 2),
+                orientation,
+                Target::Srgb,
+            )
+            .ok()
+        });
     drop(bytes);
+    let mut candidates = Vec::new();
+    let mut notes = Vec::new();
     let jbytes = std::fs::read(jpg).map_err(|e| format!("reading the JPEG: {e}"))?;
     let jinfo = shoebox_core::exif::read(&jbytes);
     // Two files with one name aren't always one photo (renamed apart, or a
@@ -634,11 +714,17 @@ fn load(
     if let (Some(a), Some(b)) = (info.capture_time.as_deref(), jinfo.capture_time.as_deref())
         && a != b
     {
-        return Err(format!("not the same photo: raw taken {a}, JPEG {b}"));
+        notes.push(format!(
+            "sibling JPEG: not the same photo: raw taken {a}, JPEG {b}"
+        ));
+    } else {
+        let jo = jinfo.orientation.unwrap_or(1);
+        match shoebox_decode::render(Format::Jpeg, &jbytes, Some(LONG_EDGE * 2), jo, Target::Srgb) {
+            Ok(j) => candidates.push((false, j)),
+            Err(e) => notes.push(format!("sibling JPEG: decoding: {e}")),
+        }
     }
-    let jo = jinfo.orientation.unwrap_or(1);
-    let jpeg = shoebox_decode::render(Format::Jpeg, &jbytes, Some(LONG_EDGE * 2), jo, Target::Srgb)
-        .map_err(|e| format!("decoding the JPEG: {e}"))?;
+    candidates.extend(embedded.map(|j| (true, j)));
     Ok((
         Input {
             raw,
@@ -647,7 +733,8 @@ fn load(
             shot,
             iso: info.iso,
         },
-        jpeg,
+        candidates,
+        notes,
     ))
 }
 
@@ -911,13 +998,20 @@ fn totals(pairs: &[Pair]) {
         pairs.len(),
         pairs.iter().filter(|p| p.cropped).count()
     );
+    for (m, set) in &models {
+        println!(
+            "{m}: camera JPEG from the sibling file {}, from the NEF's own JPEG {}",
+            set.iter().filter(|p| !p.embedded).count(),
+            set.iter().filter(|p| p.embedded).count()
+        );
+    }
 }
 
 // ------------------------------------------------------------------- csv
 
 fn csv_header() -> String {
     let mut h = String::from(
-        "name,model,style,group,ev100,compensation,lens_grid,cropped,jpeg_ev_standard,jpeg_ev_matrix,auto_ev,auto_err,smart_lighting,dehaze,haze,key_ev,highlights_ev,target_ev",
+        "name,model,style,group,ev100,compensation,lens_grid,cropped,jpeg_source,jpeg_ev_standard,jpeg_ev_matrix,auto_ev,auto_err,smart_lighting,dehaze,haze,key_ev,highlights_ev,target_ev",
     );
     for look in ["standard", "matrix"] {
         for c in COLUMNS {
@@ -936,7 +1030,7 @@ fn csv_row(p: &Pair) -> String {
         }
     };
     let mut r = format!(
-        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
         p.name.replace(',', ";"),
         p.model.replace(',', ";"),
         p.style,
@@ -945,6 +1039,7 @@ fn csv_row(p: &Pair) -> String {
         n(p.compensation),
         p.lens_matched,
         p.cropped,
+        if p.embedded { "embedded" } else { "sibling" },
         n(p.jpeg_ev_std),
         n(p.jpeg_ev_mat),
         n(p.auto_ev),
@@ -1005,7 +1100,14 @@ fn self_test() -> Result<(), String> {
         target: cpu::Target::Srgb,
     };
     let jpeg = to_rgb8(&cpu::render_from(&inp.raw, &src, &s, &o, true));
-    let p = run_pair("self-test", "Standard", &inp, &jpeg, None)?;
+    let p = run_pair(
+        "self-test",
+        "Standard",
+        &inp,
+        &[(false, jpeg)],
+        Vec::new(),
+        None,
+    )?;
     println!(
         "self-test: jpeg_ev {:.3}, dL {:.3}, span {:.3}, chroma {:?}, hue {:?}",
         p.jpeg_ev_std, p.standard.dl, p.standard.span, p.standard.chroma, p.standard.hue
@@ -1145,17 +1247,18 @@ fn main() {
                 .to_string();
             let style = style_of(&styles, &dir, raw, jpg);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let (inp, jpeg) = load(raw, jpg, &cache, converter.as_ref())?;
-                run_pair(&name, &style, &inp, &jpeg, sheets.as_deref())
+                let (inp, candidates, notes) = load(raw, jpg, &cache, converter.as_ref())?;
+                run_pair(&name, &style, &inp, &candidates, notes, sheets.as_deref())
             }))
             .unwrap_or_else(|_| Err("panicked".to_string()));
             match result {
                 Ok(p) => {
                     println!(
-                        "[{}/{}] {} | {} | {} {} | ev100 {} comp {:+.2} | jpeg_ev {:+.2} auto {:+.2} (err {:+.2}) SL {:.1} dehaze {:.1} | Std dL {} span {} | Mat dL {} span {}",
+                        "[{}/{}] {}{} | {} | {} {} | ev100 {} comp {:+.2} | jpeg_ev {:+.2} auto {:+.2} (err {:+.2}) SL {:.1} dehaze {:.1} | Std dL {} span {} | Mat dL {} span {}",
                         k + 1,
                         list.len(),
                         p.name,
+                        if p.embedded { " (embedded JPEG)" } else { "" },
                         p.model,
                         if p.style.is_empty() { "?" } else { &p.style },
                         p.group,
