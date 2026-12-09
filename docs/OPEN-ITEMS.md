@@ -99,8 +99,11 @@ Provisional choices the person should confirm or change.
 - [ ] **No lens corrections before merging.** Merges use Lensfun from the
   copied EXIF; the NEF's own lens data (Nikon's, read from NEFs only) is
   lost in the result. Alternatives: copy NikonNEFInfo into the DNG, or
-  correct HDR and focus frames before merging as panorama does. Source:
-  DECISIONS "Photo merges: groundwork".
+  correct HDR and focus frames before merging as panorama does. Since
+  2026-12-09 corrections are on by default, so a merge opens with
+  Lensfun's: the better distortion for the 24-70mm f/2.8 S, the worse for
+  the 85mm f/1.8 S. Source: DECISIONS "Photo merges: groundwork", "Lens
+  corrections: Lensfun the right way round".
 - [ ] **Two merges of one first photo stack together** (`-HDR`, `-HDR-1`)
   as variants, by the name rule. Left so. Source: DECISIONS "Photo merges:
   groundwork".
@@ -161,22 +164,6 @@ Small known defects.
   they pass. Scale the timeouts with load, or run fewer apps at once than
   half the cores. Size: S. Source: DECISIONS "Red-eye", "AI raw denoise",
   `crates/shoebox-app/tests/ui.rs`.
-- [ ] **The NEF's distortion coefficients are wrong at the wide end**
-  (found 2026-10-30, NIKKOR Z 24-70mm f/2.8 S on the Z f). Block-matched
-  against the camera's own JPEG (`examples/lens_probe.rs`), Auto's render
-  is off by a median 19–30 px at 24 mm (five frames) and 13 px at 28.5 mm,
-  worse than no correction (16–20 px, 9 px): the camera corrects barrel
-  there, the coefficients describe pincushion, and no reading of them
-  (inverse, rescaled radius) fits better than 5 px. At 41 mm they fit to
-  1.1 px, and the framing matches the JPEG to 0.4%. Lensfun's profile fits
-  the JPEG at every focal length tried (1.5–2.1 px). At 57 mm (a frame
-  where Auto looked zoomed against the Original side of the split) the
-  coefficients fit to 2.6 px and Auto's render frames like the camera's
-  JPEG (scale 1.0001): the JPEG is zoomed 3.3% against the uncorrected
-  Original too. Needs NEF+JPG pairs at 35, 50 and 70 mm before choosing
-  between Lensfun first and the camera's data where it's confirmed.
-  Size: M. Source:
-  DECISIONS "Lens corrections: the camera's distortion, confirmed".
 - [ ] **Auto honours compensation that didn't change the exposure.** In
   Manual, the compensation tag may not have changed the exposure, but Auto
   adds it anyway. One Z f frame with −5 went to −3, Auto's limit.
@@ -208,6 +195,15 @@ Small known defects.
 ## Tune on real photos
 
 Defaults that are guesses so far.
+
+- [ ] **Which distortion for the lenses not yet measured.** The camera's
+  own numbers come first except for the 24-70mm f/2.8 S
+  (`lens::LENSFUN_DISTORTION`), from 36 raw + JPEG pairs of three lenses.
+  The 40mm f/2 and 85mm f/1.8 S have two pairs each; other lenses none.
+  Why the camera's numbers miss the 24-70mm's JPEGs (most at the wide end,
+  where they describe pincushion and the camera corrects barrel) isn't
+  known. Check: "Lens corrections against the camera's JPEG". Source:
+  DECISIONS "Lens corrections: Lensfun the right way round".
 
 - [ ] **Find dates: look-alike threshold and the picture pass.** A dated
   photo counts as a look-alike at an embedding cosine of 0.8 or more

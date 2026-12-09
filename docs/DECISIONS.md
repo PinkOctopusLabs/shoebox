@@ -1539,8 +1539,11 @@ files from then on, so they show up in the catalog.
   frame's edge points) keeps the corrected frame without blank corners and
   is folded into the geometry map.
 - Lensfun's colour pass with `reverse` set simulates vignetting (unlike its
-  geometry passes), so the correction is its reciprocal.
+  geometry passes), so the correction is its reciprocal. (Wrong: `reverse`
+  set simulates every pass; see "Lens corrections: Lensfun the right way
+  round", 2026-12-09.)
 - Lens corrections are off by default for now. Auto will turn them on.
+  (Replaced 2026-12-09: on by default, and Auto leaves them alone.)
 
 ## Manual transform (2026-10-20)
 
@@ -1726,6 +1729,10 @@ So the larger frame is the correction doing what the camera does: the
 edit is framed like the Z f's JPEG, and the Original shows the raw
 uncorrected. Chosen with the user: the camera's distortion stays first.
 Lensfun covers chromatic aberration, and anything the camera doesn't give.
+(Amended 2026-12-09, "Lens corrections: Lensfun the right way round": the
+Lensfun compared here was applied backwards. Corrected, it fits the
+24-70mm's JPEGs better than the camera's numbers at every focal length
+measured, so for that lens its distortion comes first.)
 
 ## History: one line per setting (2026-10-21)
 
@@ -4740,7 +4747,9 @@ viewers all apply.
   adjustments. Volume deformation stays out: it's an adjustment.
 - The 2026-10-21 entry ("Lens corrections: the camera's distortion,
   confirmed") holds at 41 and 57 mm; at 24 and 28.5 mm the NEF's
-  coefficients don't match the camera's JPEG (OPEN-ITEMS, Bugs).
+  coefficients don't match the camera's JPEG (OPEN-ITEMS, Bugs). (Settled
+  2026-12-09: Lensfun's distortion for the 24-70mm, "Lens corrections:
+  Lensfun the right way round".)
 
 ## Lens corrections and Auto, after darktable (2026-11-07)
 Reviewed against darktable's lens module (src/iop/lens.cc and exposure.c,
@@ -4759,7 +4768,8 @@ commit 68ebd94).
 - **Auto measures with lens corrections on** (`auto::measure`), through
   the lens grid and its fill zoom: their vignetting gain brightens the
   corners Auto then turns it on for, so the highlights it exposes for are
-  the ones shown.
+  the ones shown. (Since 2026-12-09 they're on by default and Auto leaves
+  them alone.)
 - **Focus distance** (EXIF SubjectDistance, read from the file as Develop
   prepares it, `shoebox_core::exif::focus_distance`; rawler's for
   panorama frames) goes to Lensfun's vignetting; 1000 m when unknown, as
@@ -5142,3 +5152,77 @@ chunk"):
 - Earlier entries amended: "Camera match profiles" (Auto picked it; the
   look's space), "Auto", "Smart Lighting", and "Lens corrections and Auto,
   after darktable" (exposure bias).
+
+## Lens corrections: Lensfun the right way round (2026-12-09)
+Reported: Auto zoomed some photos. Lens corrections were off by default
+and Auto turned them on, and their fill zoom then framed the photo as the
+camera's JPEG is: on the NIKKOR Z 24-70mm f/2.8 S, 1.6% at 24 mm, about
+1% at 30, 2.2% at 40, 2.8% at 50, 3.2% at 60, 3.8% at 70 (the JPEG's own
+at 70 mm: 4.1%); none on the 40mm f/2, 0.7% on the 85mm f/1.8 S. The zoom
+was right; the jump was the default.
+- **Lensfun was applied backwards.** The `lensfun` crate's docs say
+  `reverse` set corrects, but its passes follow upstream's: set, every
+  pass (geometry, TCA and vignetting) simulates the lens. Shoebox set it,
+  so Lensfun's distortion and chromatic aberration were doubled, not
+  removed; its vignetting was right only through a reciprocal. `reverse`
+  is now unset and the colour pass's gain used as it is.
+  `tests/lens.rs` checks Lensfun's simulating lens takes the grid's
+  sources back to where they're shown, within 0.5 px, and that the grid's
+  red-green shift is the opposite of the lens's. The 2026-10-20 note
+  ("Lensfun's colour pass with `reverse` set simulates vignetting (unlike
+  its geometry passes)") was wrong, and the 2026-10-21 comparison
+  ("Lensfun's profile … barely moves the frame") measured the backwards
+  Lensfun.
+- **Measured again on the tuning set** (`lens_probe --compare`: each
+  NEF's uncorrected render, the app's and Lensfun's alone, block-matched
+  against the camera's JPEG of the same frame; median px at full size;
+  shape: after the best uniform scale). On the 24-70mm (32 pairs, 30 with
+  enough blocks), Lensfun's distortion fits better on 25 of 30 frames:
+
+  | Focal | Uncorrected (off / shape) | The camera's numbers | Lensfun |
+  |---|---|---|---|
+  | 24 mm | 31 / 14 | 32 / 10 | 2.0 / 1.5 |
+  | 25.5 mm | 15 / 17 | 24 / 23 | 2.0 / 2.5 |
+  | 28.5 mm | 8.9 / 9.7 | 15 / 14 | 2.4 / 2.3 |
+  | 30.5 mm | 4.5 / 5.4 | 10 / 9.8 | 3.0 / 1.3 |
+  | 36 mm | 25 / 2.5 | 11 / 3.0 | 1.4 / 0.9 |
+  | 40 mm | 34 / 5.0 | 9.2 / 1.6 | 2.0 / 1.2 |
+  | 50 mm | 46 / 9.0 | 4.0 / 4.0 | 2.0 / 1.4 |
+  | 60 mm | 52 / 11 | 4.5 / 5.5 | 0.0 / 0.3 |
+  | 70 mm | 58 / 12 | 6.8 / 6.2 | 4.5 / 3.2 |
+
+  Over all 30: the camera's numbers 12.1 px off, 8.0 shape; Lensfun 2.7
+  and 1.8. The 85mm f/1.8 S goes the other way (two pairs): the camera's
+  numbers 0.0 and 2.0 px off, Lensfun's 7.2 and 8.9 (uncorrected 6.0 and
+  8.2). The 40mm f/2 is about even (two pairs: 2.8 and 0.0 against 2.0
+  and 0.0; shape 2.7 and 0.0 against 4.4 and 0.7).
+- **So distortion comes from the camera's numbers, except for the lenses
+  in `lens::LENSFUN_DISTORTION`** (the 24-70mm f/2.8 S, by Lensfun's model
+  name), where Lensfun's comes first. The camera's vignetting comes first
+  as before; Lensfun still gives chromatic aberration and fills in what
+  the camera doesn't write. Unmeasured lenses keep the camera's numbers.
+- **Chromatic aberration** (`lens_probe --fringes`: the median radial
+  red-green shift in the outer blocks): at 24.5 mm, +0.95 px uncorrected,
+  +1.55 px as it was, +0.21 px now; at 70 mm, −0.48, −1.17 and +0.15.
+- **On by default.** `LensCorrection::default()` has `enabled: true`, so a
+  raw opens framed as its camera's JPEG is and Auto changes nothing about
+  framing. Auto no longer touches lens corrections (`auto::settings` lost
+  its `lens` argument): turned off, they stay off. Only raws have a lens
+  to correct; finished images are unchanged. This replaces 2026-10-20's
+  "off by default for now. Auto will turn them on."
+- **`lens::VERSION` (1) goes into the render hash** while they're on
+  (`edit::hash_of`), as Standard's and the output gamut step's do: the
+  settings are stored as differences from the defaults, so changing a
+  default or what the module does changes no stored setting. Every edit's
+  hash changes once; exports are marked stale, JPEG sources' included.
+  An edit that never touched lens corrections now opens with them on: its
+  framing changes by the fill zoom, a crop with it. No migration (sole
+  user).
+- **Panorama's hand-held row test** now allows 0.08° of rotation error
+  (was 0.05°). Lensfun the right way round moved its focal estimate, and
+  the outer frames' error follows the focal length's. Over six noise seeds
+  each, with the lens corrected, backwards, and with distortion at 0% and
+  200%, the error spans 0.004–0.063°, and seed 0 misses 0.05° even with no
+  distortion at all; the focal estimate's bias doesn't follow distortion
+  (+0.12 px at 0%, −0.44 at 100%, −0.22 at 200%, ±0.3 a run). The test's
+  frames invert the lens to 0.000 px, so it isn't the fixture.

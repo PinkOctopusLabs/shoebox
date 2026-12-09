@@ -337,7 +337,7 @@ Auto is an ordinary partial preset applied when a photo is first opened, so ever
 
 | Module | What Auto sets |
 | --- | --- |
-| Lens correction | On: the Z f's embedded distortion data, then Lensfun for vignetting and CA |
+| Lens correction | Left as it is: on by default (changed 2026-12-09, DECISIONS "Lens corrections: Lensfun the right way round", so a raw opens framed as its camera's JPEG and Auto doesn't change the framing): the Z f's embedded distortion data (Lensfun's for the 24-70mm f/2.8 S, which it fits better), its vignetting, Lensfun for CA and what the camera doesn't give |
 | Input colour | Left as it is (Standard by default) |
 | White balance | As shot |
 | Exposure | From the photo: its brightness, how bright the scene was (EV100 from shutter, aperture and ISO) and the photographer's exposure compensation |
@@ -401,7 +401,7 @@ Lens corrections come from the Lensfun database through a pure-Rust crate. All g
 - **Database and maths:** the `lensfun` crate 0.7.0, a pure-Rust port of LensFun covering distortion, TCA and vignetting. It is verified against the C++ original to within 0.0005 px. Code is LGPL-3.0 and the bundled database is CC-BY-SA 3.0 ([docs.rs](https://docs.rs/crate/lensfun/latest)).
 - **Speed:** the crate's pixel passes are scalar Rust. Use the crate for database lookup and coefficients, and port the three model formulas (poly3/ptlens distortion, linear TCA, pa vignetting) into one WGSL shader.
 - **Matching:** EXIF LensModel plus Nikon maker-note lens ID, fuzzy-matched against the database. Add a manual override dropdown, and remember the choice per lens.
-- **Coverage gaps:** recent NIKKOR Z lenses may be missing from Lensfun. The Z f writes distortion data for Z-mount lenses into the NEF, and LightCraft already reads it, so use that first and Lensfun second. Check a few NEFs for vignetting data too; where it is missing, use LensFun's calibration procedure (a distortion target plus flat-field shots) and contribute the result upstream.
+- **Coverage gaps:** recent NIKKOR Z lenses may be missing from Lensfun. The Z f writes distortion data for Z-mount lenses into the NEF, and LightCraft already reads it, so use that first and Lensfun second. As measured against the camera's JPEGs (2026-12-09, DECISIONS "Lens corrections: Lensfun the right way round"): first, except the 24-70mm f/2.8 S's distortion, where Lensfun's fits and the NEF's doesn't. Check a few NEFs for vignetting data too; where it is missing, use LensFun's calibration procedure (a distortion target plus flat-field shots) and contribute the result upstream.
 - **Not replicable: DxO Lens Sharpness Optimization.** It relies on DxO's lab-measured blur maps per lens and aperture. The substitute is capture sharpening (Richardson–Lucy, 10–30 iterations, Gaussian PSF) with radius increasing towards the corners, and per-lens defaults you tune once.
 
 **Perspective and crop (Phases 1 and 3)**

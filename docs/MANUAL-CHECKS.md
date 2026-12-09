@@ -28,7 +28,7 @@ they're run now, together, before the release. This file is the runbook.
 
 **72 checks** (58 carried over, 2 gate verdicts added, 3 for iCloud Photos, 1 for cloud-only raws, 1 for Activity, 1 for Find dates, 3 for
 more files, movies and duplicates, 2 for lens corrections, 1 for Standard
-and Auto), plus one already done:
+and Auto), plus two already done:
 
 | Area | Checks |
 | --- | --- |
@@ -38,7 +38,7 @@ and Auto), plus one already done:
 | [4. Noise and detail](#4-noise-and-detail) | 3 |
 | [5. Local adjustments and masks](#5-local-adjustments-and-masks) | 11 |
 | [6. Retouching and Lens Blur](#6-retouching-and-lens-blur) | 4 |
-| [7. Lens and geometry](#7-lens-and-geometry) | 6 (+1 done) |
+| [7. Lens and geometry](#7-lens-and-geometry) | 6 (+2 done) |
 | [8. Merges](#8-merges) | 10 |
 | [9. Export](#9-export) | 7 |
 | [10. Last: the gate verdicts and goldens](#10-last-the-gate-verdicts-and-goldens) | 3 |
@@ -886,24 +886,39 @@ Downloads the object removal and depth models once each.
   they double the distortion instead of removing it. This was settled by
   matching a real 51 mm frame against the camera's own corrected JPEG.
   Shoebox's reading fitted to 2.5 px, against 12.2 px for the reverse.
-- [ ] **Distortion across the zoom range** (OPEN-ITEMS, found 2026-10-30:
-  the NEF's coefficients fail at 24 and 28.5 mm). Shoot NEF+JPG pairs with
-  the 24-70 at 35, 50 and 70 mm (24, 28.5, 41 and 57 mm are in hand): a
-  scene with detail out to the corners, in focus, ISO ≤ 800, into
-  `tests/fixtures/real/`; run
-  `examples/lens_probe.rs` on each with the NEF's coefficients (exiftool
-  `RadialDistortionCoefficient1-3`). Passes: Auto's distortion matches the
-  camera's JPEG to a few pixels at every focal length, and its framing to
-  within 1%.
+- [x] **Distortion across the zoom range** (lens corrections, 2026-12-09):
+  32 NEF + JPEG pairs from the 24-70 at 24 to 70 mm, from the tuning set,
+  run through `examples/lens_probe.rs --compare`. With Lensfun applied the
+  right way round (it had been backwards), its distortion fits the
+  camera's JPEG on 25 of 30 frames: 2.7 px off on average, against 12.1 px
+  for the NEF's coefficients. So the 24-70 takes Lensfun's distortion
+  first (DECISIONS "Lens corrections: Lensfun the right way round").
 
   *What this checks:* A zoom distorts differently at each focal length:
   barrel (lines bow outwards) at the wide end, often pincushion (lines bow
-  inwards) at the long end. At 24 and 28.5 mm the NEF's own coefficients
-  turned out to be wrong. They describe pincushion where the camera corrects
-  barrel, so Auto curved lines more than doing nothing would. Lensfun, a
-  public database of lens profiles, fits everywhere tried. The missing focal
-  lengths decide which source Shoebox should trust first, and they need real
-  NEF and JPEG pairs from your lens.
+  inwards) at the long end. At the wide end the NEF's own coefficients
+  turned out to be wrong: they describe pincushion where the camera corrects
+  barrel. Lensfun, a public database of lens profiles, fits everywhere.
+- [ ] **Lens corrections against the camera's JPEG** (from 2026-12-09).
+  Two parts:
+  1. Open a few raws from each lens in Develop. Passes: each opens framed
+     like its camera's JPEG (Compare with the JPEG, or the split's
+     Original with lens corrections off), and Auto doesn't change the
+     framing.
+  2. For each lens other than the 24-70, shoot more NEF + JPG pairs (a
+     scene with detail out to the corners, in focus, ISO ≤ 800) at a few
+     focal lengths. Run `examples/lens_probe.rs --compare` on them, on APFS
+     clones. Passes: the source Shoebox uses for that lens's distortion (the
+     camera's numbers, or Lensfun's for lenses in `lens::LENSFUN_DISTORTION`)
+     is the one closer to the JPEG. The 40mm f/2 and 85mm f/1.8 S have only
+     two pairs each; other lenses have none.
+
+  *What this checks:* Lens corrections are now on when a raw opens. A raw
+  is meant to open framed like the camera's JPEG, so pressing Auto never
+  makes it jump. Distortion comes either from numbers the camera writes
+  into each NEF or from Lensfun's profile of the lens. Each lens has to be
+  measured to know which fits better. For the 24-70 it's Lensfun's; for
+  the 85mm the camera's, from two frames only.
 - [ ] **Vignetting from the camera's data** (lens corrections, from
   2026-10-20), on an evenly lit wall or sky at the widest aperture.
   Passes: the corners match the centre with the correction on.
