@@ -252,7 +252,11 @@ pub fn layers(
             for v in colour.iter().flatten() {
                 v.to_bits().hash(&mut h);
             }
-            format!("{:?}{:?}", display.curve, display.referred).hash(&mut h);
+            format!(
+                "{:?}{:?}{:?}",
+                display.curve, display.referred, display.standard
+            )
+            .hash(&mut h);
         }
         h.finish()
     };

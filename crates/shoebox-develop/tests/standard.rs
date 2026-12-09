@@ -159,8 +159,11 @@ fn muted_colours_gain_and_vivid_ones_less() {
     // Relative chroma 0.1 at L 0.6.
     let (muted, _) = effect(from_oklab(0.6, 0.06, 140.0));
     assert!(muted >= 1.35, "muted green gained {muted}");
-    // Relative chroma 0.5.
-    let (vivid, _) = effect(from_oklab(0.6, 0.3, 25.0));
+    // Relative chroma 0.5, in gamut with headroom (never held), outside the
+    // skin window: only the roll-off keeps it down (1.23 without).
+    let p = from_oklab(0.5, 0.25, 300.0);
+    assert!(p.iter().all(|&v| v > 0.01), "{p:?}");
+    let (vivid, _) = effect(p);
     assert!(vivid <= 1.15, "vivid red gained {vivid}");
     println!("muted green {muted}, vivid red {vivid}");
 }
@@ -287,6 +290,42 @@ fn the_frame_applies_standard_before_the_look() {
     for c in 0..3 {
         assert!((got[c] - want[c]).abs() < 1e-6, "{got:?} vs {want:?}");
     }
+}
+
+#[test]
+fn range_tones_are_keyed_on_standards_colour() {
+    use shoebox_develop::edit::{Local, Mask, MaskPart, Op, Part, Shape};
+    // Matrix at contrast +35 and Standard at 0 have the same curve; only
+    // the colour tells them apart.
+    let raw = coloured_card(MUTED);
+    let mut s = standard_settings();
+    s.locals.push(Local {
+        id: "l1".into(),
+        enabled: true,
+        mask: Mask {
+            parts: vec![Part::Known(MaskPart {
+                op: Op::Add,
+                invert: false,
+                shape: Shape::Colour {
+                    hue: 60.0,
+                    width: 60.0,
+                },
+            })],
+        },
+        ..Default::default()
+    });
+    let src = cpu::demosaic(&raw, &s.modules.raw, None);
+    let f = cpu::frame(&raw, &src, &s, &Options::default());
+    let mut plain = f.display.clone();
+    plain.standard = None;
+    assert_eq!(
+        format!("{:?}", plain.curve),
+        format!("{:?}", f.display.curve)
+    );
+    let a = cpu::layers::layers(&src, &f.colour, &f.display, &s, 1);
+    let b = cpu::layers::layers(&src, &f.colour, &plain, &s, 1);
+    let (a, b) = (a.masks.expect("masks"), b.masks.expect("masks"));
+    assert!(!std::sync::Arc::ptr_eq(&a, &b), "one cache entry for both");
 }
 
 #[test]

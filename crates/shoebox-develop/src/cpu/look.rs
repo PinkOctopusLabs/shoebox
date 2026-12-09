@@ -179,6 +179,12 @@ fn gamut_hold(l: &Look, lab: [f32; 3], floor: f32) -> [f32; 3] {
         let lms = mul3(&LAB_TO_LMS, [lab[0], lab[1] * k, lab[2] * k]).map(|v| v * v * v);
         mul3(&l.from_lms, lms)
     };
+    hold(rgb, floor)
+}
+
+/// `rgb(1)` if its lowest channel is at least `floor`; else `rgb(k)` for
+/// the largest `k` in 0–1 that keeps it there, by bisection.
+pub(crate) fn hold(rgb: impl Fn(f32) -> [f32; 3], floor: f32) -> [f32; 3] {
     let low = |p: [f32; 3]| p[0].min(p[1]).min(p[2]);
     let out = rgb(1.0);
     if low(out) >= floor {

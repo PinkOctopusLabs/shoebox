@@ -6,7 +6,7 @@
 //! Everything that tunes Standard lives here, and [`STANDARD_VERSION`] goes
 //! into the render hash so a change re-renders Standard photos.
 
-use crate::cpu::look::{self, GAMUT_STEPS, LAB_TO_LMS, LMS_TO_LAB};
+use crate::cpu::look::{self, LAB_TO_LMS, LMS_TO_LAB};
 use crate::cpu::{Referred, mul3};
 use crate::edit::{Profile, Settings};
 
@@ -98,22 +98,8 @@ impl Colour {
             let lms = mul3(&LAB_TO_LMS, lab).map(|v| v * v * v);
             mul3(&self.from_lms, lms)
         };
-        let low = |q: [f32; 3]| q[0].min(q[1]).min(q[2]);
-        let floor = low(p).min(0.0);
-        let full = out(1.0);
-        if low(full) >= floor {
-            return full;
-        }
-        let (mut lo, mut hi) = (0.0f32, 1.0f32);
-        for _ in 0..GAMUT_STEPS {
-            let mid = 0.5 * (lo + hi);
-            if low(out(mid)) >= floor {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        out(lo)
+        let floor = p[0].min(p[1]).min(p[2]).min(0.0);
+        look::hold(out, floor)
     }
 }
 
