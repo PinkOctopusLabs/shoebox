@@ -1143,6 +1143,9 @@ fn gamut_compress(rec: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>) -
     }
     let m_lo = gamut_margin(l, lo, cs, upper, m0, m1, m2);
     let m_hi = gamut_margin(l, hi, cs, upper, m0, m1, m2);
+    // The margin is nearly linear over the last bisection step: one linear
+    // step to its root makes the result independent of how a rounding
+    // decided the last steps (CPU and GPU agree), aimed 1e-6 inside.
     var c_max = lo;
     if (m_lo >= 0.0 && m_hi < 0.0) {
         c_max = lo + (hi - lo) * max((m_lo - 1e-6) / (m_lo - m_hi), 0.0);
@@ -1151,6 +1154,7 @@ fn gamut_compress(rec: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>) -
     let x = c / c_max;
     let d = max(x - knee, 0.0);
     let s = (limit - knee) / pow(pow((1.0 - knee) / (limit - knee), -power) - 1.0, 1.0 / power);
+    // The curve's asymptote is a little past 1; nothing ends past the boundary.
     let squeezed = min(knee + d / pow(1.0 + pow(d / s, power), 1.0 / power), 1.0);
     return vec4<f32>(oklab_to_rec2020(l, squeezed * c_max * cs.x, squeezed * c_max * cs.y), x);
 }
