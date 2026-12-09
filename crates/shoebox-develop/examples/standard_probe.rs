@@ -341,7 +341,7 @@ fn run_one(
         std::mem::swap(&mut w, &mut h);
     }
     let (jw, jh) = (jpeg_full.width, jpeg_full.height);
-    if embedded && jw < w && jh < h {
+    if embedded && (jw < w || jh < h) {
         return Err(format!(
             "the NEF's own JPEG ({jw}×{jh}) is smaller than the proxy ({w}×{h})"
         ));
@@ -365,11 +365,22 @@ fn run_one(
     let jpeg = if (jw, jh) == (cw, ch) {
         jpeg_full.clone()
     } else {
-        jpeg_full.resize(cw, ch)
+        resize_linear(jpeg_full, cw, ch)
     };
     // The exposure truth compares like with like: on a crop, over the same
-    // middle of the source (no lens grid, whose positions are the frame's).
+    // middle of the source, with the lens treatment of the full frame (its
+    // vignetting gain and fill zoom baked in, as `auto::scene_values`
+    // samples them), the grid's positions being the whole frame's.
     let cropped_src = cropped.then(|| {
+        let mut s = Settings::default();
+        s.modules.input_colour.profile = Profile::Standard;
+        s.modules.lens.enabled = true;
+        let o = Options {
+            long_edge: Some(LONG_EDGE),
+            orientation: inp.orientation,
+            target: cpu::Target::Srgb,
+        };
+        let grid = cpu::frame(&inp.raw, &src, &s, &o).lens;
         let (sw, sh) = (src.rgb.width, src.rgb.height);
         let (cx, cy) = if inp.orientation >= 5 {
             (ch as usize, cw as usize)
@@ -377,11 +388,16 @@ fn run_one(
             (cw as usize, ch as usize)
         };
         let (x0, y0) = ((sw - cx) / 2, (sh - cy) / 2);
+        let zoom = grid.as_deref().map_or(1.0, |g| g.zoom);
+        let (mx, my) = ((sw as f32 - 1.0) / 2.0, (sh as f32 - 1.0) / 2.0);
         let mut rgb = cpu::Rgb::new(cx, cy);
         for y in 0..cy {
-            let from = ((y0 + y) * sw + x0) * 3;
-            rgb.data[y * cx * 3..(y + 1) * cx * 3]
-                .copy_from_slice(&src.rgb.data[from..from + cx * 3]);
+            for x in 0..cx {
+                let (fx, fy) = ((x0 + x) as f32, (y0 + y) as f32);
+                let (sx, sy) = (mx + (fx - mx) / zoom, my + (fy - my) / zoom);
+                let p = cpu::lens_sample(&src.rgb, grid.as_deref(), sx, sy).0;
+                rgb.data[(y * cx + x) * 3..][..3].copy_from_slice(&p);
+            }
         }
         cpu::Demosaiced::new(rgb, src.as_shot, src.referred)
     });
@@ -480,6 +496,55 @@ fn luma_correlation(a: &Rgb8, b: &Rgb8) -> f32 {
         syy += (q - my) * (q - my);
     }
     sxy / (sxx * syy).sqrt().max(1e-9)
+}
+
+/// Area-average resize in linear light (the proxy's own binning is linear;
+/// `Rgb8::resize` averages the encoded values, a shade darker on texture).
+fn resize_linear(i: &Rgb8, w: u32, h: u32) -> Rgb8 {
+    let lin = linear_table();
+    let (sw, sh, w, h) = (i.width as usize, i.height as usize, w as usize, h as usize);
+    // Source span of output cell `k` of `n` over `len`: (first, last, weights).
+    let spans = |len: usize, n: usize| -> Vec<(usize, Vec<f32>)> {
+        let scale = len as f64 / n as f64;
+        (0..n)
+            .map(|k| {
+                let (a, b) = (k as f64 * scale, (k + 1) as f64 * scale);
+                let (i0, i1) = (a.floor() as usize, (b.ceil() as usize).min(len));
+                let ws: Vec<f32> = (i0..i1)
+                    .map(|j| ((b.min(j as f64 + 1.0) - a.max(j as f64)).max(0.0) / scale) as f32)
+                    .collect();
+                (i0, ws)
+            })
+            .collect()
+    };
+    let (xs, ys) = (spans(sw, w), spans(sh, h));
+    // Horizontal pass: w × sh, linear.
+    let mut mid = vec![0.0f32; w * sh * 3];
+    for y in 0..sh {
+        for (x, (i0, ws)) in xs.iter().enumerate() {
+            let mut acc = [0.0f32; 3];
+            for (j, wt) in ws.iter().enumerate() {
+                for c in 0..3 {
+                    acc[c] += wt * lin[usize::from(i.px[(y * sw + i0 + j) * 3 + c])];
+                }
+            }
+            mid[(y * w + x) * 3..][..3].copy_from_slice(&acc);
+        }
+    }
+    let mut px = Vec::with_capacity(w * h * 3);
+    for (i0, ws) in &ys {
+        for x in 0..w {
+            for c in 0..3 {
+                let v: f32 = ws
+                    .iter()
+                    .enumerate()
+                    .map(|(j, wt)| wt * mid[((i0 + j) * w + x) * 3 + c])
+                    .sum();
+                px.push((cpu::srgb_oetf(v.clamp(0.0, 1.0)) * 255.0 + 0.5) as u8);
+            }
+        }
+    }
+    Rgb8::new(w as u32, h as u32, px).expect("a resize")
 }
 
 /// The middle `w`×`h` of an image.
@@ -691,18 +756,13 @@ fn load(
     };
     // The NEF's own largest JPEG: the camera's render, with the Picture
     // Control, turned as the raw is.
-    let embedded = shoebox_decode::nef::jpg_from_raw(&bytes)
-        .ok()
+    let is_nef = Format::from_path(raw_path) == Some(Format::Nef);
+    let embedded = is_nef
+        .then(|| shoebox_decode::nef::jpg_from_raw(&bytes))
+        .and_then(Result::ok)
         .flatten()
         .and_then(|r| {
-            shoebox_decode::render(
-                Format::Jpeg,
-                &bytes[r],
-                Some(LONG_EDGE * 2),
-                orientation,
-                Target::Srgb,
-            )
-            .ok()
+            shoebox_decode::render(Format::Jpeg, &bytes[r], None, orientation, Target::Srgb).ok()
         });
     drop(bytes);
     let mut candidates = Vec::new();
@@ -719,7 +779,7 @@ fn load(
         ));
     } else {
         let jo = jinfo.orientation.unwrap_or(1);
-        match shoebox_decode::render(Format::Jpeg, &jbytes, Some(LONG_EDGE * 2), jo, Target::Srgb) {
+        match shoebox_decode::render(Format::Jpeg, &jbytes, None, jo, Target::Srgb) {
             Ok(j) => candidates.push((false, j)),
             Err(e) => notes.push(format!("sibling JPEG: decoding: {e}")),
         }
