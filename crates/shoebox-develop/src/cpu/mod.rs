@@ -23,6 +23,7 @@
 
 pub mod detail;
 pub mod effects;
+pub mod gamut;
 pub mod layers;
 pub mod lens_blur;
 pub mod look;
@@ -729,6 +730,12 @@ pub struct Display {
     /// Standard's colour (see [`crate::standard::Colour`]), on scene values
     /// right after the colour matrix; Some for Standard on a raw.
     pub standard: Option<crate::standard::Colour>,
+    /// Compress colours the target (and a soft proof) can't show instead of
+    /// clipping them (see [`gamut`]): on for scene values, off for a
+    /// finished image.
+    pub gamut: bool,
+    /// Linear Rec.2020 ↔ Oklab's LMS, for [`gamut`].
+    pub lms: ([[f32; 3]; 3], [[f32; 3]; 3]),
 }
 
 /// Soft proofing (EDITING-SPEC, Tools beyond PhotoLab): the image as an
@@ -821,6 +828,8 @@ impl Display {
             cube: None,
             proof: None,
             standard: None,
+            gamut: true,
+            lms: look::lms_matrices(),
             target,
         }
     }
@@ -832,6 +841,7 @@ impl Display {
             referred: Some(Levels::new(d)),
             inset: f32m(&colour::IDENTITY),
             outset: f32m(&colour::IDENTITY),
+            gamut: false,
             ..Self::new(d, target, false)
         }
     }
@@ -1790,9 +1800,20 @@ pub fn display_out(d: &Display, p: [f32; 3]) -> ([f32; 3], bool) {
         None => shaped,
     };
     let rec = mul3(&d.outset, shaped);
-    let (rec, out) = match &d.proof {
-        Some(p) => p.apply(rec, &d.to_target),
-        None => (rec, false),
+    // Compressed into the proof space first (the warning is then: this
+    // colour was changed), clamped to it, then into the target.
+    let (rec, out) = match (&d.proof, d.gamut) {
+        (Some(p), true) => {
+            let (c, x) = gamut::compress(rec, &p.to, &d.lms);
+            (p.apply(c, &d.to_target).0, x > 1.0 + GAMUT_SLACK)
+        }
+        (Some(p), false) => p.apply(rec, &d.to_target),
+        (None, _) => (rec, false),
+    };
+    let rec = if d.gamut {
+        gamut::compress(rec, &d.to_target, &d.lms).0
+    } else {
+        rec
     };
     let lin = mul3(&d.to_target, rec);
     (lin.map(|c| d.target.encode(c.clamp(0.0, 1.0))), out)

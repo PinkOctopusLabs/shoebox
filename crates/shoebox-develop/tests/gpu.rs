@@ -341,6 +341,17 @@ fn gpu_matches_the_cpu_reference() {
     s.modules.input_colour.profile = shoebox_develop::edit::Profile::Matrix;
     cases.push(("matrix, explicit", s, o));
 
+    // Gamut compression at the output: sRGB takes the saturated ramps
+    // (the synthetic image leaves it everywhere), then soft proofing on
+    // P3 compresses to the proof space first, and Matrix gains it too.
+    let mut s = base.clone();
+    s.modules.input_colour.profile = shoebox_develop::edit::Profile::Standard;
+    cases.push(("gamut, sRGB", s.clone(), o));
+    cases.push(("gamut, proofed to sRGB on P3", s, p3));
+    let mut s = base.clone();
+    s.modules.input_colour.profile = shoebox_develop::edit::Profile::Matrix;
+    cases.push(("matrix, gamut", s, o));
+
     for (name, s, o) in &cases {
         let src = if name.starts_with("lens") {
             &lensed
@@ -352,6 +363,9 @@ fn gpu_matches_the_cpu_reference() {
             f.mask_view = Some((1, false));
         } else if name.ends_with("mask alone") {
             f.mask_view = Some((0, true));
+        }
+        if name.ends_with("proofed to sRGB on P3") {
+            f.display.proof = Some(cpu::Proof::new(Target::Srgb));
         }
         if name.ends_with(", a region") {
             f = f.region([30, 20, 90, 70]);

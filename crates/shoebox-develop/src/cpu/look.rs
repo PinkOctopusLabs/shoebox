@@ -182,6 +182,22 @@ fn gamut_hold(l: &Look, lab: [f32; 3], floor: f32) -> [f32; 3] {
     hold(rgb, floor)
 }
 
+/// The largest `k` in `0..=hi` for which `ok(k)` holds (`ok` true at 0 and
+/// false past some point), by [`GAMUT_STEPS`] steps of bisection: the last
+/// `k` that held and the first that didn't.
+pub(crate) fn bisect(hi: f32, ok: impl Fn(f32) -> bool) -> (f32, f32) {
+    let (mut lo, mut hi) = (0.0f32, hi);
+    for _ in 0..GAMUT_STEPS {
+        let mid = 0.5 * (lo + hi);
+        if ok(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo, hi)
+}
+
 /// `rgb(1)` if its lowest channel is at least `floor`; else `rgb(k)` for
 /// the largest `k` in 0–1 that keeps it there, by bisection.
 pub(crate) fn hold(rgb: impl Fn(f32) -> [f32; 3], floor: f32) -> [f32; 3] {
@@ -190,16 +206,7 @@ pub(crate) fn hold(rgb: impl Fn(f32) -> [f32; 3], floor: f32) -> [f32; 3] {
     if low(out) >= floor {
         return out;
     }
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..GAMUT_STEPS {
-        let mid = 0.5 * (lo + hi);
-        if low(rgb(mid)) >= floor {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    rgb(lo)
+    rgb(bisect(1.0, |k| low(rgb(k)) >= floor).0)
 }
 
 /// One Point Color point's numbers, in Oklab.

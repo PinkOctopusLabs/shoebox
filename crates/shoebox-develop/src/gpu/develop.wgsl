@@ -97,6 +97,7 @@ struct Params {
     std1: vec4<f32>,      // dark start, end, light start, end (Oklab L)
     std2: vec4<f32>,      // skin: hue centre, half-width, share of the gain kept
     std3: vec4<f32>,      // sky: hue centre, half-width, turn towards blue (degrees)
+    gamut: vec4<f32>,     // output gamut compression (see `cpu::gamut`): on (0/1), knee, limit, power
 };
 
 const GAMUT_SLACK: f32 = 2e-3;
@@ -494,16 +495,19 @@ fn dcp_tone_at(v: f32) -> f32 {
     return tables[o] + (tables[o + 1u] - tables[o]) * f;
 }
 
-// Standard's colour on linear Rec.2020 (see `standard::Colour::apply`).
-fn standard_out(lab: vec3<f32>, k: f32, a: f32, b: f32, a2: f32, b2: f32) -> vec3<f32> {
-    let ca = a + k * (a2 - a);
-    let cb = b + k * (b2 - b);
+// Oklab → linear Rec.2020.
+fn oklab_to_rec2020(l: f32, a: f32, b: f32) -> vec3<f32> {
     let m3 = vec3<f32>(
-        lab.x + 0.39633778 * ca + 0.21580376 * cb,
-        lab.x - 0.105561346 * ca - 0.06385417 * cb,
-        lab.x - 0.08948418 * ca - 1.2914855 * cb,
+        l + 0.39633778 * a + 0.21580376 * b,
+        l - 0.105561346 * a - 0.06385417 * b,
+        l - 0.08948418 * a - 1.2914855 * b,
     );
     return mul3(p.inv0, p.inv1, p.inv2, m3 * m3 * m3);
+}
+
+// Standard's colour on linear Rec.2020 (see `standard::Colour::apply`).
+fn standard_out(lab: vec3<f32>, k: f32, a: f32, b: f32, a2: f32, b2: f32) -> vec3<f32> {
+    return oklab_to_rec2020(lab.x, a + k * (a2 - a), b + k * (b2 - b));
 }
 
 fn standard_window(h: f32, centre: f32, half: f32) -> f32 {
@@ -715,14 +719,7 @@ fn grade_masks(l: f32) -> vec3<f32> {
 
 // Oklab → linear Rec.2020, its chroma scaled by k.
 fn grade_rgb(lab: vec3<f32>, k: f32) -> vec3<f32> {
-    let a = lab.y * k;
-    let b = lab.z * k;
-    let m3 = vec3<f32>(
-        lab.x + 0.39633778 * a + 0.21580376 * b,
-        lab.x - 0.105561346 * a - 0.06385417 * b,
-        lab.x - 0.08948418 * a - 1.2914855 * b,
-    );
-    return mul3(p.inv0, p.inv1, p.inv2, m3 * m3 * m3);
+    return oklab_to_rec2020(lab.x, lab.y * k, lab.z * k);
 }
 
 fn low3(v: vec3<f32>) -> f32 {
@@ -1106,6 +1103,58 @@ fn tone_curve(v: vec3<f32>) -> vec3<f32> {
     return pow(vec3<f32>(tone_at(0u, e.x), tone_at(1u, e.y), tone_at(2u, e.z)), vec3<f32>(2.2));
 }
 
+// How far inside the space `m` takes Rec.2020 to the chroma `c` (hue's
+// cosine and sine given) at lightness `l` is: not negative where inside
+// (see `cpu::gamut::compress`).
+fn gamut_margin(l: f32, c: f32, cs: vec2<f32>, upper: f32, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>) -> f32 {
+    let q = mul3(m0, m1, m2, oklab_to_rec2020(l, c * cs.x, c * cs.y));
+    return min(low3(q) + 1e-4, upper + 1e-4 - max(max(q.x, q.y), q.z));
+}
+
+// Soft chroma compression into a space at constant Oklab L and hue (see
+// `cpu::gamut::compress`): the colour, and (w) how far outside it was.
+fn gamut_compress(rec: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>) -> vec4<f32> {
+    let lms = mul3(p.lms0, p.lms1, p.lms2, rec);
+    let l3 = vec3<f32>(cbrt(lms.x), cbrt(lms.y), cbrt(lms.z));
+    let l = 0.21045426 * l3.x + 0.7936178 * l3.y - 0.004072047 * l3.z;
+    let a = 1.9779985 * l3.x - 2.4285922 * l3.y + 0.4505937 * l3.z;
+    let b = 0.025904037 * l3.x + 0.78277177 * l3.y - 0.80867577 * l3.z;
+    let c = length(vec2<f32>(a, b));
+    if (c < 1e-6 || l <= 0.0) {
+        return vec4<f32>(rec, 0.0);
+    }
+    let knee = p.gamut.y;
+    let limit = p.gamut.z;
+    let power = p.gamut.w;
+    let cs = vec2<f32>(a / c, b / c);
+    let upper = max(1.0, l * l * l);
+    if (gamut_margin(l, c / knee, cs, upper, m0, m1, m2) >= 0.0) {
+        return vec4<f32>(rec, knee);
+    }
+    var lo = 0.0;
+    var hi = c / knee;
+    for (var i = 0; i < GAMUT_STEPS; i++) {
+        let mid = 0.5 * (lo + hi);
+        if (gamut_margin(l, mid, cs, upper, m0, m1, m2) >= 0.0) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let m_lo = gamut_margin(l, lo, cs, upper, m0, m1, m2);
+    let m_hi = gamut_margin(l, hi, cs, upper, m0, m1, m2);
+    var c_max = lo;
+    if (m_lo >= 0.0 && m_hi < 0.0) {
+        c_max = lo + (hi - lo) * max((m_lo - 1e-6) / (m_lo - m_hi), 0.0);
+    }
+    c_max = max(c_max, 1e-6);
+    let x = c / c_max;
+    let d = max(x - knee, 0.0);
+    let s = (limit - knee) / pow(pow((1.0 - knee) / (limit - knee), -power) - 1.0, 1.0 / power);
+    let squeezed = min(knee + d / pow(1.0 + pow(d / s, power), 1.0 / power), 1.0);
+    return vec4<f32>(oklab_to_rec2020(l, squeezed * c_max * cs.x, squeezed * c_max * cs.y), x);
+}
+
 // Display values, and (w) 1 where soft proofing changed the colour.
 fn display(px: vec3<f32>) -> vec4<f32> {
     let v = mul3(p.inset0, p.inset1, p.inset2, px);
@@ -1144,15 +1193,31 @@ fn display(px: vec3<f32>) -> vec4<f32> {
     }
     var rec = mul3(p.outset0, p.outset1, p.outset2, shaped);
     var out = 0.0;
+    let squeeze = p.gamut.x > 0.5;
     if (p.proof0.w > 0.5) {
-        let q = mul3(p.proof0, p.proof1, p.proof2, rec);
-        let t = mul3(p.target0, p.target1, p.target2, rec);
-        let low = min(min(q.x, q.y), q.z) < -GAMUT_SLACK;
-        let high = max(max(q.x, q.y), q.z) > 1.0 + GAMUT_SLACK && max(max(t.x, t.y), t.z) <= 1.0;
-        if (low || high) {
-            out = 1.0;
+        // Compressed into the proof space first (the warning is then: this
+        // colour was changed), clamped to it.
+        var seen = rec;
+        if (squeeze) {
+            let g = gamut_compress(rec, p.proof0, p.proof1, p.proof2);
+            seen = g.xyz;
+            if (g.w > 1.0 + GAMUT_SLACK) {
+                out = 1.0;
+            }
+        }
+        let q = mul3(p.proof0, p.proof1, p.proof2, seen);
+        if (!squeeze) {
+            let t = mul3(p.target0, p.target1, p.target2, rec);
+            let low = min(min(q.x, q.y), q.z) < -GAMUT_SLACK;
+            let high = max(max(q.x, q.y), q.z) > 1.0 + GAMUT_SLACK && max(max(t.x, t.y), t.z) <= 1.0;
+            if (low || high) {
+                out = 1.0;
+            }
         }
         rec = mul3(p.unproof0, p.unproof1, p.unproof2, clamp(q, vec3<f32>(0.0), vec3<f32>(1.0)));
+    }
+    if (squeeze) {
+        rec = gamut_compress(rec, p.target0, p.target1, p.target2).xyz;
     }
     let o = mul3(p.target0, p.target1, p.target2, rec);
     let c = clamp(o, vec3<f32>(0.0), vec3<f32>(1.0));

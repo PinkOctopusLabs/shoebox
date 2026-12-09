@@ -1538,6 +1538,13 @@ fn params(f: &Frame, src: &Source, display: bool) -> Vec<f32> {
         ]),
         None => v.extend([0.0; 4 * 4]),
     }
+    // Output gamut compression (see `cpu::gamut`).
+    v.extend([
+        flag(d.gamut),
+        crate::cpu::gamut::KNEE,
+        crate::cpu::gamut::LIMIT,
+        crate::cpu::gamut::POWER,
+    ]);
     v
 }
 
