@@ -200,7 +200,7 @@ fn rotation_and_crop() {
 
 #[test]
 fn the_display_curve() {
-    let c = Curve::new(&DisplayTransform::default());
+    let c = Curve::new(&DisplayTransform::default(), 0.0);
     // Mid grey to display mid grey; black to black; far highlights to white.
     let grey = c.apply(0.18).powf(2.2);
     assert!((grey - 0.18).abs() < 1e-3, "{grey}");
@@ -213,10 +213,13 @@ fn the_display_curve() {
         last = v;
     }
     // More contrast: darker shadows, brighter highlights, same grey.
-    let hard = Curve::new(&DisplayTransform {
-        contrast: 50.0,
-        ..Default::default()
-    });
+    let hard = Curve::new(
+        &DisplayTransform {
+            contrast: 50.0,
+            ..Default::default()
+        },
+        0.0,
+    );
     assert!(hard.apply(0.02) < c.apply(0.02) && hard.apply(1.0) > c.apply(1.0));
     assert!((hard.apply(0.18).powf(2.2) - 0.18).abs() < 1e-3);
 }

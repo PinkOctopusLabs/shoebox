@@ -203,6 +203,9 @@ pub enum Profile {
     /// A DNG camera profile (`.dcp`, see `dcp`): its matrices and tables;
     /// the matrix alone while it's missing.
     Dcp,
+    /// Shoebox's own look, the same for every camera: Standard's curve and
+    /// colour (see `standard`).
+    Standard,
 }
 
 /// A file the edit uses from the person's own folders (a DNG camera
@@ -1265,6 +1268,21 @@ impl Settings {
 
 /// The settings that decide the rendered image: all but Guided upright's
 /// guides (the rotation and perspective they gave are what's rendered).
+/// The hash behind [`EditDoc::render_hash`]: the process version, Standard's
+/// own version while the profile is Standard, and the rendered settings.
+fn hash_of(process_version: u32, s: &Settings) -> String {
+    let mut v = serde_json::json!({
+        "process_version": process_version,
+        "settings": rendered(s),
+    });
+    if s.modules.input_colour.profile == Profile::Standard {
+        v["standard"] = serde_json::json!(crate::standard::STANDARD_VERSION);
+    }
+    // serde_json's maps are ordered (BTreeMap), so this is canonical.
+    let bytes = serde_json::to_vec(&v).unwrap_or_default();
+    blake3::hash(&bytes).to_hex().to_string()
+}
+
 fn rendered(s: &Settings) -> Value {
     let mut v = s.to_value();
     let empty = match v.get_mut("geometry") {
@@ -1439,24 +1457,12 @@ impl EditDoc {
     /// settings, not history or names): equal hashes render the same, so
     /// it keys rendered previews and tells a stale export.
     pub fn render_hash(&self) -> String {
-        let v = serde_json::json!({
-            "process_version": self.process_version,
-            "settings": rendered(&self.settings),
-        });
-        // serde_json's maps are ordered (BTreeMap), so this is canonical.
-        let bytes = serde_json::to_vec(&v).unwrap_or_default();
-        blake3::hash(&bytes).to_hex().to_string()
+        hash_of(self.process_version, &self.settings)
     }
 
     /// [`Self::render_hash`] for settings outside a document.
     pub fn settings_hash(s: &Settings) -> String {
-        let v = serde_json::json!({
-            "process_version": PROCESS_VERSION,
-            "settings": rendered(s),
-        });
-        blake3::hash(&serde_json::to_vec(&v).unwrap_or_default())
-            .to_hex()
-            .to_string()
+        hash_of(PROCESS_VERSION, s)
     }
 
     /// Steps applied now.

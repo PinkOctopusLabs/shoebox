@@ -2,7 +2,27 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use serde_json::json;
-use shoebox_develop::edit::{EditDoc, EditError, SCHEMA, Settings, Source, WbMode};
+use shoebox_develop::edit::{
+    EditDoc, EditError, PROCESS_VERSION, Profile, SCHEMA, Settings, Source, WbMode,
+};
+
+#[test]
+fn standard_carries_its_version_into_the_hash() {
+    let mut s = Settings::default();
+    s.modules.input_colour.profile = Profile::Standard;
+    let without = blake3::hash(
+        &serde_json::to_vec(&json!({
+            "process_version": PROCESS_VERSION, "settings": s.to_value(),
+        }))
+        .unwrap(),
+    )
+    .to_hex()
+    .to_string();
+    assert_ne!(EditDoc::settings_hash(&s), without);
+    let mut m = s.clone();
+    m.modules.input_colour.profile = Profile::Matrix;
+    assert_ne!(EditDoc::settings_hash(&s), EditDoc::settings_hash(&m));
+}
 
 fn doc() -> EditDoc {
     EditDoc::new(Source {

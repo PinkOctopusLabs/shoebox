@@ -25,6 +25,7 @@ pub mod merge;
 pub mod overlay;
 pub mod preset;
 pub mod profile;
+pub mod standard;
 pub mod upright;
 pub mod volume;
 pub mod wb;

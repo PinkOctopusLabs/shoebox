@@ -798,9 +798,15 @@ impl Levels {
 }
 
 impl Display {
-    pub fn new(d: &DisplayTransform, target: Target) -> Self {
+    /// `standard`: build the curve with Standard's contrast.
+    pub fn new(d: &DisplayTransform, target: Target, standard: bool) -> Self {
+        let base = if standard {
+            crate::standard::CONTRAST
+        } else {
+            0.0
+        };
         Self {
-            curve: Curve::new(d),
+            curve: Curve::new(d, base),
             inset: f32m(&toward_grey(INSET)),
             outset: f32m(&colour::inv(&toward_grey(OUTSET)).unwrap_or(colour::IDENTITY)),
             to_target: f32m(&target.from_rec2020()),
@@ -822,7 +828,7 @@ impl Display {
             referred: Some(Levels::new(d)),
             inset: f32m(&colour::IDENTITY),
             outset: f32m(&colour::IDENTITY),
-            ..Self::new(d, target)
+            ..Self::new(d, target, false)
         }
     }
 }
@@ -1046,7 +1052,11 @@ pub fn frame(raw: &RawImage, src: &Demosaiced, s: &Settings, o: &Options) -> Fra
             (
                 colour::mul(&w.cam_to_rec2020, &colour::diag(ratio)),
                 BASELINE_EV + slider + dcp.as_ref().map_or(0.0, |d| d.exposure_offset),
-                Display::new(&s.modules.display_transform, o.target),
+                Display::new(
+                    &s.modules.display_transform,
+                    o.target,
+                    crate::standard::active(s, src.referred),
+                ),
                 w.calibrated_at,
             )
         }
@@ -1070,8 +1080,13 @@ pub fn frame(raw: &RawImage, src: &Demosaiced, s: &Settings, o: &Options) -> Fra
     let display = Display {
         tone: look::curve_table(&s.modules.tone_curve),
         look: match ic.profile {
-            crate::edit::Profile::CameraMatch => crate::profile::find(&raw.model),
-            crate::edit::Profile::Matrix | crate::edit::Profile::Dcp => None,
+            crate::edit::Profile::CameraMatch if src.referred == Referred::Scene => {
+                crate::profile::find(&raw.model)
+            }
+            crate::edit::Profile::CameraMatch
+            | crate::edit::Profile::Matrix
+            | crate::edit::Profile::Dcp
+            | crate::edit::Profile::Standard => None,
         },
         inset: if dcp_tone.is_some() {
             f32m(&colour::IDENTITY)
@@ -1602,7 +1617,7 @@ fn resample(img: &Rgb, map: [[f64; 3]; 3], w: usize, h: usize) -> Rgb {
             &Default::default(),
             &Default::default(),
         ),
-        display: Display::new(&DisplayTransform::default(), Target::Srgb),
+        display: Display::new(&DisplayTransform::default(), Target::Srgb, false),
         warnings: false,
         gamut_warning: false,
         mask_view: None,
@@ -1681,8 +1696,10 @@ pub struct Curve {
 }
 
 impl Curve {
-    pub fn new(d: &DisplayTransform) -> Self {
-        let slope = SLOPE * 2f32.powf(d.contrast as f32 / 100.0);
+    /// `base_contrast` is added to the slider's (Standard's is
+    /// `standard::CONTRAST`; the slider is an offset from it).
+    pub fn new(d: &DisplayTransform, base_contrast: f64) -> Self {
+        let slope = SLOPE * 2f32.powf((d.contrast + base_contrast) as f32 / 100.0);
         let white = (WHITE_EV + d.white_ev as f32).max(0.5);
         let black = (BLACK_EV - d.black_ev as f32).max(1.0);
         // The highlight side is scaled so its slope at grey is `slope`.
