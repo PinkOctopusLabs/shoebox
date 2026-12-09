@@ -378,7 +378,9 @@ pub(crate) fn shown_upright(
         .0
         .par_iter_mut()
         .zip(small.data.as_chunks::<3>().0.par_iter())
-        .for_each(|(o, p)| *o = super::display_pixel(display, super::mul3(colour, *p)));
+        .for_each(|(o, p)| {
+            *o = super::display_pixel(display, super::scene_colour(display, colour, *p))
+        });
     let upright = super::orient(&shown, orientation);
     (super::to_u8(&upright), upright.width, upright.height)
 }
@@ -532,7 +534,7 @@ fn tone_with(
     to_lms: &[[f32; 3]; 3],
     luma: [f32; 3],
 ) -> (f32, f32, f32) {
-    let lin = super::mul3(colour, p);
+    let lin = super::scene_colour(display, colour, p);
     let y = luma[0] * lin[0] + luma[1] * lin[1] + luma[2] * lin[2];
     let shown = super::shape(display, [y; 3])[0].max(0.0).powf(1.0 / 2.2);
     let lms = super::mul3(to_lms, lin).map(|v| v.signum() * v.abs().cbrt());

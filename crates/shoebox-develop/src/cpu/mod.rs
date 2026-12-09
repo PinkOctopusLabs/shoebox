@@ -726,6 +726,9 @@ pub struct Display {
     /// Soft proofing: colours limited to an export space's before the
     /// output space.
     pub proof: Option<Proof>,
+    /// Standard's colour (see [`crate::standard::Colour`]), on scene values
+    /// right after the colour matrix; Some for Standard on a raw.
+    pub standard: Option<crate::standard::Colour>,
 }
 
 /// Soft proofing (EDITING-SPEC, Tools beyond PhotoLab): the image as an
@@ -817,6 +820,7 @@ impl Display {
             dcp_tone: None,
             cube: None,
             proof: None,
+            standard: None,
             target,
         }
     }
@@ -1099,6 +1103,7 @@ pub fn frame(raw: &RawImage, src: &Demosaiced, s: &Settings, o: &Options) -> Fra
             display.outset
         },
         dcp_tone,
+        standard: crate::standard::active(s, src.referred).then(crate::standard::Colour::new),
         ..display
     };
     // A look, while it's there.
@@ -1357,6 +1362,13 @@ fn sample_sharp_in<T: Texels>(img: &T, x: f32, y: f32) -> [f32; 3] {
     [0, 1, 2].map(|c| sum[c].clamp(lo[c], hi_v[c]))
 }
 
+/// A source pixel through the colour matrix, and Standard's colour when
+/// the display has it.
+pub fn scene_colour(d: &Display, colour: &[[f32; 3]; 3], p: [f32; 3]) -> [f32; 3] {
+    let lin = mul3(colour, p);
+    d.standard.as_ref().map_or(lin, |st| st.apply(lin))
+}
+
 pub fn mul3(m: &[[f32; 3]; 3], p: [f32; 3]) -> [f32; 3] {
     [
         m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2],
@@ -1459,6 +1471,9 @@ fn colour_input(src: &Source, f: &Frame, mx: f32, my: f32) -> ([f32; 3], f32, f3
     let mut lin = mul3(&f.colour, rgb);
     if let Some(d) = &f.dcp {
         lin = d.apply(lin);
+    }
+    if let Some(st) = &f.display.standard {
+        lin = st.apply(lin);
     }
     if f.look.fringe {
         let y = |dx: f32, dy: f32| {

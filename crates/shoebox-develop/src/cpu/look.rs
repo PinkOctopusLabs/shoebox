@@ -385,11 +385,11 @@ fn mul3(m: &[[f32; 3]; 3], p: [f32; 3]) -> [f32; 3] {
 }
 
 /// Cube root keeping the sign (the shader's `pow` on the magnitude).
-fn cbrt(v: f32) -> f32 {
+pub(crate) fn cbrt(v: f32) -> f32 {
     v.abs().powf(1.0 / 3.0).copysign(v)
 }
 
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

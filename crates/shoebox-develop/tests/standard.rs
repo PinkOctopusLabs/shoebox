@@ -72,3 +72,238 @@ fn frame_uses_standards_curve_for_raws() {
     let plain = cpu::frame(&raw, &src, &Settings::default(), &Options::default());
     assert!(plain.display.curve.slope() < f.display.curve.slope());
 }
+
+// Standard's colour.
+
+use shoebox_develop::colour;
+use shoebox_develop::cpu::look::{self, Look};
+use shoebox_develop::standard::Colour;
+
+fn look() -> Look {
+    use shoebox_develop::edit::{BlackAndWhite, Calibration, Colour};
+    Look::new(
+        &Colour::default(),
+        &Calibration::default(),
+        &BlackAndWhite::default(),
+    )
+}
+
+/// Oklab lightness, chroma and hue (degrees) of a linear Rec.2020 colour.
+fn oklab(p: [f32; 3]) -> [f32; 3] {
+    look::oklch(&look(), p)
+}
+
+fn from_oklab(l: f32, c: f32, h: f32) -> [f32; 3] {
+    look::from_oklch(&look(), [l, c, h])
+}
+
+/// Hue difference `b - a`, in (-180, 180].
+fn dh(a: f32, b: f32) -> f32 {
+    let d = (b - a).rem_euclid(360.0);
+    if d > 180.0 { d - 360.0 } else { d }
+}
+
+/// An sRGB byte colour as linear Rec.2020, scaled.
+fn srgb(rgb: [u8; 3], scale: f32) -> [f32; 3] {
+    let lin = rgb.map(|v| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    let m = colour::mul(
+        &colour::xyz_to_rgb(&colour::REC2020, colour::D65),
+        &colour::rgb_to_xyz(&colour::SRGB, colour::D65),
+    );
+    [0, 1, 2].map(|i| (m[i][0] * lin[0] + m[i][1] * lin[1] + m[i][2] * lin[2]) as f32 * scale)
+}
+
+/// Chroma ratio and hue move (degrees) of `Colour::apply` on `p`.
+fn effect(p: [f32; 3]) -> (f32, f32) {
+    let (a, b) = (oklab(p), oklab(Colour::new().apply(p)));
+    (b[1] / a[1], dh(a[2], b[2]))
+}
+
+#[test]
+fn greys_stay_exactly_grey() {
+    let c = Colour::new();
+    for i in 0..200 {
+        let v = 0.001 * 1.05f32.powi(i); // 0.001 … ~17
+        let out = c.apply([v; 3]);
+        let lab = oklab(out);
+        assert!(lab[1] < 1e-4, "{v}: {out:?}");
+        assert!(out.iter().all(|x| x.is_finite()));
+    }
+    assert_eq!(c.apply([0.0; 3]), [0.0; 3]);
+}
+
+#[test]
+fn near_neutrals_barely_turn() {
+    let mut worst = 0.0f32;
+    for chroma in [0.005, 0.01, 0.02] {
+        for step in 0..36 {
+            let h = step as f32 * 10.0;
+            let p = from_oklab(0.6, chroma, h);
+            let (_, turn) = effect(p);
+            worst = worst.max(turn.abs());
+            assert!(turn.abs() <= 2.5, "chroma {chroma} hue {h}: turned {turn}");
+        }
+    }
+    println!("worst near-neutral hue move: {worst}");
+}
+
+#[test]
+fn muted_colours_gain_and_vivid_ones_less() {
+    // Relative chroma 0.1 at L 0.6.
+    let (muted, _) = effect(from_oklab(0.6, 0.06, 140.0));
+    assert!(muted >= 1.35, "muted green gained {muted}");
+    // Relative chroma 0.5.
+    let (vivid, _) = effect(from_oklab(0.6, 0.3, 25.0));
+    assert!(vivid <= 1.15, "vivid red gained {vivid}");
+    println!("muted green {muted}, vivid red {vivid}");
+}
+
+#[test]
+fn skin_gains_less_than_foliage() {
+    let foliage = effect(srgb([87, 108, 67], 1.0)).0;
+    let mut worst = 0.0f32;
+    for (rgb, name) in [
+        ([194, 150, 130], "light skin"),
+        ([115, 82, 68], "dark skin"),
+    ] {
+        for scale in [1.0, 0.25] {
+            let (ratio, turn) = effect(srgb(rgb, scale));
+            println!("{name} x{scale}: chroma {ratio}, hue {turn}");
+            assert!(ratio <= 1.25, "{name} x{scale}: chroma x{ratio}");
+            assert!(turn.abs() <= 1.0, "{name} x{scale}: hue moved {turn}");
+            assert!(foliage > ratio, "{name} x{scale}: {ratio} vs {foliage}");
+            worst = worst.max(ratio);
+        }
+    }
+    println!("foliage {foliage}, worst skin {worst}");
+}
+
+#[test]
+fn skies_turn_a_little_towards_blue() {
+    let (_, sky) = effect(from_oklab(0.6, 0.05, 235.0));
+    assert!((3.0..=5.0 + 1e-3).contains(&sky), "sky turned {sky}");
+    let (_, green) = effect(from_oklab(0.6, 0.05, 150.0));
+    assert!(green.abs() < 0.1, "green turned {green}");
+    println!("sky turn {sky}, green {green}");
+}
+
+#[test]
+fn bright_scene_values_stay_finite_and_ungained() {
+    let c = Colour::new();
+    for k in [1.0f32, 4.0, 16.0] {
+        for base in [[0.8, 1.0, 0.7], [0.7, 0.9, 1.0], [1.0, 0.85, 0.8]] {
+            let p = base.map(|v| v * k);
+            let out = c.apply(p);
+            assert!(out.iter().all(|v| v.is_finite()), "{k}: {out:?}");
+            let (a, b) = (oklab(p), oklab(out));
+            if a[0] > 1.2 {
+                let r = b[1] / a[1];
+                assert!((r - 1.0).abs() < 1e-3, "{k} {base:?}: {r}");
+            }
+        }
+    }
+}
+
+#[test]
+fn no_new_negative_channels() {
+    let c = Colour::new();
+    let mut inputs = vec![
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.05, 0.0, 0.0],
+        [0.0, 0.05, 0.0],
+        [0.0, 0.0, 0.05],
+    ];
+    for low in [-0.02f32, -0.01, -0.002, 0.0] {
+        inputs.push([low, 0.1, 0.2]);
+        inputs.push([0.3, low, 0.1]);
+        inputs.push([0.05, 0.2, low]);
+        inputs.push([low, 0.5, 0.0]);
+    }
+    for p in inputs {
+        let floor = p.iter().fold(0.0f32, |a, &v| a.min(v));
+        let out = c.apply(p);
+        for v in out {
+            assert!(v >= floor - 1e-6, "{p:?} -> {out:?}");
+        }
+    }
+}
+
+/// A raw whose three channels sit at these fractions of the neutral.
+fn coloured_card(levels: [f32; 3]) -> shoebox_decode::raw::RawImage {
+    let dng = Dng::new(64, 48);
+    let n = dng.neutral;
+    let range = f32::from(dng.white - dng.black);
+    let bytes = dng.write(|x, y| {
+        let c = usize::from(RGGB[(y % 2) as usize][(x % 2) as usize]);
+        dng.black + (n[c] * levels[c] * range) as u16
+    });
+    shoebox_decode::raw::decode(&bytes).unwrap()
+}
+
+const MUTED: [f32; 3] = [0.22, 0.17, 0.12];
+
+fn centre(src: &cpu::Demosaiced) -> (usize, usize, [f32; 3]) {
+    let (x, y) = (src.rgb.width / 2, src.rgb.height / 2);
+    let i = (y * src.rgb.width + x) * 3;
+    let d = &src.rgb.data;
+    (x, y, [d[i], d[i + 1], d[i + 2]])
+}
+
+#[test]
+fn the_frame_applies_standard_before_the_look() {
+    let raw = coloured_card(MUTED);
+    let s = standard_settings();
+    let src = cpu::demosaic(&raw, &s.modules.raw, None);
+    let f = cpu::frame(&raw, &src, &s, &Options::default());
+    let (x, y, px) = centre(&src);
+    let st = f.display.standard.expect("Standard on a raw");
+    let bare = cpu::mul3(&f.colour, px);
+    let want = st.apply(bare);
+    assert!(
+        want.iter().zip(bare).any(|(a, b)| (a - b).abs() > 1e-3),
+        "the card should move"
+    );
+    let got = cpu::look_input(&src.rgb, &f, x as f32, y as f32);
+    for c in 0..3 {
+        assert!((got[c] - want[c]).abs() < 1e-6, "{got:?} vs {want:?}");
+    }
+
+    let m = Settings::default();
+    let src = cpu::demosaic(&raw, &m.modules.raw, None);
+    let f = cpu::frame(&raw, &src, &m, &Options::default());
+    assert!(f.display.standard.is_none());
+    let (x, y, px) = centre(&src);
+    let want = cpu::mul3(&f.colour, px);
+    let got = cpu::look_input(&src.rgb, &f, x as f32, y as f32);
+    for c in 0..3 {
+        assert!((got[c] - want[c]).abs() < 1e-6, "{got:?} vs {want:?}");
+    }
+}
+
+#[test]
+fn range_masks_read_standards_colour() {
+    let raw = coloured_card(MUTED);
+    let s = standard_settings();
+    let src = cpu::demosaic(&raw, &s.modules.raw, None);
+    let f = cpu::frame(&raw, &src, &s, &Options::default());
+    let (_, _, px) = centre(&src);
+    let (_, _, rel) = cpu::layers::tone_of(px, &f.colour, &f.display);
+    let shown = cpu::scene_colour(&f.display, &f.colour, px);
+    let lab = oklab(shown);
+    assert!((rel - lab[1] / lab[0]).abs() < 1e-4, "{rel}");
+    let bare = oklab(cpu::mul3(&f.colour, px));
+    assert!(
+        rel > bare[1] / bare[0] + 1e-3,
+        "{rel} vs bare {}",
+        bare[1] / bare[0]
+    );
+}
