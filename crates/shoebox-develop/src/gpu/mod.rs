@@ -1530,6 +1530,14 @@ fn params(f: &Frame, src: &Source, display: bool) -> Vec<f32> {
         }
         None => v.extend([0.0; 4 * 4]),
     }
+    // Standard's colour (see `standard::Colour`).
+    match &d.standard {
+        Some(st) => v.extend([
+            1.0, st.gain, st.roll.0, st.roll.1, st.dark.0, st.dark.1, st.light.0, st.light.1,
+            st.skin.0, st.skin.1, st.skin.2, 0.0, st.sky.0, st.sky.1, st.sky.2, 0.0,
+        ]),
+        None => v.extend([0.0; 4 * 4]),
+    }
     v
 }
 

@@ -2,7 +2,8 @@
 // `cpu::display_pixel`, which this follows operation for operation):
 // geometry map → lens grid (each channel from where the lens put it, times
 // the vignetting gain: `cpu::lens_sample`) → bilinear sample → colour matrix
-// → DNG profile tables (`dcp::Stage`) → local (dehaze,
+// → DNG profile tables (`dcp::Stage`) → Standard's colour
+// (`standard::Colour`) → local (dehaze,
 // highlights and shadows, clarity: `cpu::maps`) → local adjustments
 // (`cpu::layers`, masks from `mask`) → look (colour, black and
 // white: `cpu::look`) → display transform → camera match look → look
@@ -92,9 +93,15 @@ struct Params {
     blur1: vec4<f32>,     // depth map width, height; source → depth map (x, y)
     blur2: vec4<f32>,     // working copy width, height; source pixels per working pixel (x, y)
     blur3: vec4<f32>,     // depth map shown (0/1)
+    std0: vec4<f32>,      // Standard's colour (see `standard::Colour`): on (0/1), gain, roll-off start, end (relative chroma)
+    std1: vec4<f32>,      // dark start, end, light start, end (Oklab L)
+    std2: vec4<f32>,      // skin: hue centre, half-width, share of the gain kept
+    std3: vec4<f32>,      // sky: hue centre, half-width, turn towards blue (degrees)
 };
 
 const GAMUT_SLACK: f32 = 2e-3;
+// The bisection in `standard` (`look::GAMUT_STEPS`).
+const GAMUT_STEPS: i32 = 16;
 
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var dst: texture_storage_2d<OUT_FORMAT, write>;
@@ -485,6 +492,64 @@ fn dcp_tone_at(v: f32) -> f32 {
     let f = x - f32(i);
     let o = u32(p.hsm2.w) - 1u + i;
     return tables[o] + (tables[o + 1u] - tables[o]) * f;
+}
+
+// Standard's colour on linear Rec.2020 (see `standard::Colour::apply`).
+fn standard_out(lab: vec3<f32>, k: f32, a: f32, b: f32, a2: f32, b2: f32) -> vec3<f32> {
+    let ca = a + k * (a2 - a);
+    let cb = b + k * (b2 - b);
+    let m3 = vec3<f32>(
+        lab.x + 0.39633778 * ca + 0.21580376 * cb,
+        lab.x - 0.105561346 * ca - 0.06385417 * cb,
+        lab.x - 0.08948418 * ca - 1.2914855 * cb,
+    );
+    return mul3(p.inv0, p.inv1, p.inv2, m3 * m3 * m3);
+}
+
+fn standard_window(h: f32, centre: f32, half: f32) -> f32 {
+    var d = abs(h - centre);
+    d = min(d, 360.0 - d);
+    return 1.0 - smooth01(0.0, half, d);
+}
+
+fn standard(px: vec3<f32>) -> vec3<f32> {
+    let lms = mul3(p.lms0, p.lms1, p.lms2, px);
+    let l3 = vec3<f32>(cbrt(lms.x), cbrt(lms.y), cbrt(lms.z));
+    let l = 0.21045426 * l3.x + 0.7936178 * l3.y - 0.004072047 * l3.z;
+    let a = 1.9779985 * l3.x - 2.4285922 * l3.y + 0.4505937 * l3.z;
+    let b = 0.025904037 * l3.x + 0.78277177 * l3.y - 0.80867577 * l3.z;
+    let c = length(vec2<f32>(a, b));
+    if (c < 1e-7 || l <= 0.0) {
+        return px;
+    }
+    let h = rem360(degrees(atan2(b, a)));
+    let rel = c / max(l, 1e-4);
+    let coloured = smooth01(0.0, 0.08, rel);
+    let muted = 1.0 - smooth01(p.std0.z, p.std0.w, rel);
+    let tonal = smooth01(p.std1.x, p.std1.y, l) * (1.0 - smooth01(p.std1.z, p.std1.w, l));
+    let skinkeep = 1.0 - (1.0 - p.std2.z) * standard_window(h, p.std2.x, p.std2.y);
+    let c2 = c * (1.0 + (p.std0.y - 1.0) * muted * tonal * skinkeep);
+    let h2 = radians(h + p.std3.z * standard_window(h, p.std3.x, p.std3.y) * coloured);
+    let a2 = c2 * cos(h2);
+    let b2 = c2 * sin(h2);
+    let lab = vec3<f32>(l, a, b);
+    let floor_v = min(min(px.x, min(px.y, px.z)), 0.0);
+    let full = standard_out(lab, 1.0, a, b, a2, b2);
+    if (min(full.x, min(full.y, full.z)) >= floor_v) {
+        return full;
+    }
+    var lo = 0.0;
+    var hi = 1.0;
+    for (var i = 0; i < GAMUT_STEPS; i++) {
+        let mid = 0.5 * (lo + hi);
+        let t = standard_out(lab, mid, a, b, a2, b2);
+        if (min(t.x, min(t.y, t.z)) >= floor_v) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return standard_out(lab, lo, a, b, a2, b2);
 }
 
 // A DNG profile's tone curve, hue kept (see `dcp::Tone::apply`).
@@ -1184,6 +1249,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var px = mul3(p.colour0, p.colour1, p.colour2, raw);
     if (p.dcp.x > 0.5) {
         px = dcp_stage(px);
+    }
+    if (p.std0.x > 0.5) {
+        px = standard(px);
     }
     if (p.fringe.x > 0.5) {
         px = defringe(px, sx, sy);

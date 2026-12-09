@@ -325,6 +325,22 @@ fn gpu_matches_the_cpu_reference() {
     s.geometry.volume.mode = shoebox_develop::edit::VolumeMode::Horizontal;
     cases.push(("lens corrections and volume deformation", s, o));
 
+    // Standard's tone and colour, and the explicit Matrix profile.
+    let mut s = base.clone();
+    s.modules.input_colour.profile = shoebox_develop::edit::Profile::Standard;
+    cases.push(("standard", s.clone(), o));
+    let p3 = Options {
+        target: Target::DisplayP3,
+        ..o
+    };
+    cases.push(("standard, P3", s.clone(), p3));
+    let mut c = s;
+    c.modules.display_transform.contrast = -20.0;
+    cases.push(("standard, contrast -20", c, o));
+    let mut s = base.clone();
+    s.modules.input_colour.profile = shoebox_develop::edit::Profile::Matrix;
+    cases.push(("matrix, explicit", s, o));
+
     for (name, s, o) in &cases {
         let src = if name.starts_with("lens") {
             &lensed
@@ -972,4 +988,68 @@ fn local_layers() -> Vec<shoebox_develop::edit::Local> {
             ..Default::default()
         },
     ]
+}
+
+/// Greys have no chroma to gain or turn: Standard hands them back as they
+/// came, on the GPU as on the CPU.
+#[test]
+fn standard_keeps_greys_grey_on_the_gpu() {
+    let Some((device, queue)) = headless() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let (w, h) = (96usize, 64usize);
+    let mut seed = 0x9e3779b9u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32
+    };
+    let wb = [1.1425778, 1.0, 1.7753916];
+    let raw = zf();
+    let mut s = Settings::default();
+    s.modules.input_colour.profile = shoebox_develop::edit::Profile::Standard;
+    // The camera value that the colour matrix turns into an equal-channel
+    // pixel: the matrix's inverse (by cofactors) applied to (1, 1, 1).
+    let probe = Demosaiced::new(Rgb::new(w, h), wb, shoebox_develop::cpu::Referred::Scene);
+    let m = cpu::frame(&raw, &probe, &s, &Options::default()).colour;
+    let cof = |r: usize, c: usize| {
+        let (r1, r2, c1, c2) = ((r + 1) % 3, (r + 2) % 3, (c + 1) % 3, (c + 2) % 3);
+        m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1]
+    };
+    let det = m[0][0] * cof(0, 0) + m[0][1] * cof(0, 1) + m[0][2] * cof(0, 2);
+    let grey: [f32; 3] = [0, 1, 2].map(|c| (0..3).map(|r| cof(r, c)).sum::<f32>() / det);
+    let mut rgb = Rgb::new(w, h);
+    for i in 0..w * h {
+        // 0.0005 to 8, spread evenly in log.
+        let v = 0.0005 * (8.0f32 / 0.0005).powf(next());
+        rgb.data[i * 3..i * 3 + 3].copy_from_slice(&grey.map(|g| g * v));
+    }
+    let src = Demosaiced::new(rgb, wb, shoebox_develop::cpu::Referred::Scene);
+    let f = cpu::frame(&raw, &src, &s, &Options::default());
+    assert!(f.display.standard.is_some());
+    let pipe = Pipe::new(&device, Output::Rgba32Float).unwrap();
+    let gsrc = pipe.upload(&device, &queue, &src.rgb);
+    let got = pipe.render(&device, &queue, &gsrc, &f, false).unwrap();
+    // Oklab of equal channels (any primaries sharing a white point with
+    // rows summing to one) has a = b = 0; any spread shows up as chroma.
+    let oklab_ab = |p: [f32; 3]| {
+        let l = 0.412_221_47 * p[0] + 0.536_332_5 * p[1] + 0.051_445_99 * p[2];
+        let m = 0.211_903_5 * p[0] + 0.680_699_5 * p[1] + 0.107_396_96 * p[2];
+        let s = 0.088_302_46 * p[0] + 0.281_718_85 * p[1] + 0.629_978_7 * p[2];
+        let (l, m, s) = (l.cbrt(), m.cbrt(), s.cbrt());
+        (
+            1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+            0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+        )
+    };
+    for i in 0..w * h {
+        let p = got.px(i % w, i / w);
+        let (a, b) = oklab_ab([p[0], p[1], p[2]]);
+        assert!(
+            a.abs() < 1e-4 && b.abs() < 1e-4,
+            "pixel {i}: {p:?} a {a} b {b}"
+        );
+    }
 }
