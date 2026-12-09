@@ -76,6 +76,11 @@ pub const DIM_FROM: f32 = 7.0;
 pub const EC_EASE_WHEN_DIM: f32 = 0.0;
 /// The soft cap holds exposure back by at most this many stops.
 pub const MAX_HOLD: f32 = 1.5;
+/// A pixel is dark as shown below this display value (2.2-encoded, about
+/// L* 17; two stops under mid grey through Standard's curve).
+pub const DARK_SHOWN: f32 = 0.18;
+/// Smart Lighting's strength at most.
+pub const SL_MAX: f32 = 40.0;
 /// Log luminance's floor (so a black frame stays finite).
 const FLOOR_EV: i32 = -14;
 
@@ -98,7 +103,7 @@ pub struct Stats {
     /// Auto's exposure (before clamping and rounding): the target less the
     /// soft cap's hold, a positive one no higher than `highlights_ev`.
     pub exposure_ev: f32,
-    /// Smart Lighting's strength, 0–40 (0 for now).
+    /// Smart Lighting's strength, 0–[`SL_MAX`].
     pub smart_lighting: f32,
     /// How hazy (0–1): the median of the darkest channel against the
     /// 99.5th percentile of luminance.
@@ -112,7 +117,7 @@ pub struct Stats {
     /// The key's brightness, EV100 (`ev100 − key_ev`), when the shot's
     /// EV100 is known.
     pub scene_ev100: Option<f32>,
-    /// The centre-weighted share of the frame shown dark (0 for now).
+    /// The centre-weighted share of the frame shown dark (below [`DARK_SHOWN`]).
     pub dark_share: f32,
 }
 
@@ -268,6 +273,29 @@ pub fn measure(raw: &RawImage, src: &Demosaiced, shot: &Shot) -> Stats {
     } else {
         exposure_ev
     };
+    // Smart Lighting, from two signals: how much the highlight cap held
+    // exposure back (a backlit scene: bright sky, dark foreground), and
+    // the share of the frame shown dark. The second counts for less in a
+    // dim scene (night is meant to be dark) and with negative
+    // compensation (the photographer chose dark).
+    let (mut dark_w, mut all_w) = (0.0f64, 0.0f64);
+    let gain = 2f32.powf(exposure_ev);
+    for (p, [dx, dy]) in &px {
+        let w = f64::from(1.0 - 0.5 * (dx * dx + dy * dy).min(1.0));
+        all_w += w;
+        if curve.apply(luma(*p, f.look.luma).max(0.0) * gain) < DARK_SHOWN {
+            dark_w += w;
+        }
+    }
+    let dark_share = if all_w > 0.0 {
+        (dark_w / all_w) as f32
+    } else {
+        0.0
+    };
+    let down = smoothstep(0.0, 1.5, -ec);
+    let smart_lighting = SL_MAX
+        * smoothstep(0.25, 1.25, hold)
+            .max(smoothstep(0.2, 0.5, dark_share) * (1.0 - dim) * (1.0 - down));
     // Haze lifts the darkest channel everywhere: its median against the
     // highlights. (Clear scenes have dark shadows somewhere in every colour;
     // a night scene's darkest channel is near black beside its lights.)
@@ -281,13 +309,13 @@ pub fn measure(raw: &RawImage, src: &Demosaiced, shot: &Shot) -> Stats {
     let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
     Stats {
         exposure_ev: finite(exposure_ev),
-        smart_lighting: 0.0,
+        smart_lighting: finite(smart_lighting),
         haze: finite(haze),
         key_ev: finite(key_ev),
         highlights_ev: finite(highlights_ev),
         target_ev: finite(target_ev),
         scene_ev100,
-        dark_share: 0.0,
+        dark_share: finite(dark_share),
     }
 }
 

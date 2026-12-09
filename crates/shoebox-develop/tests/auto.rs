@@ -172,8 +172,15 @@ fn night_shot() -> Shot {
 fn auto(sc: &(RawImage, Demosaiced), shot: Shot) -> Stats {
     let s = measure(&sc.0, &sc.1, &shot);
     eprintln!(
-        "key {:+.3} highlights {:+.3} target {:+.3} exposure {:+.3} scene EV100 {:?} haze {:.3}",
-        s.key_ev, s.highlights_ev, s.target_ev, s.exposure_ev, s.scene_ev100, s.haze
+        "key {:+.3} highlights {:+.3} target {:+.3} exposure {:+.3} scene EV100 {:?} haze {:.3} dark {:.3} smart {:.1}",
+        s.key_ev,
+        s.highlights_ev,
+        s.target_ev,
+        s.exposure_ev,
+        s.scene_ev100,
+        s.haze,
+        s.dark_share,
+        s.smart_lighting
     );
     s
 }
@@ -263,6 +270,10 @@ fn an_underexposed_frame_never_lifts_past_its_highlights() {
 
 /// Backlit: 40% sky `times` grey over a foreground two stops under.
 fn backlit(times: f32) -> Stats {
+    backlit_shot(times, 0.0)
+}
+
+fn backlit_shot(times: f32, compensation: f32) -> Stats {
     let (sky, ground) = (paint([0.9, 0.95, 1.0], times), paint(FOLIAGE, 0.25));
     let line = (0.4 * H as f32) as usize;
     auto(
@@ -275,7 +286,7 @@ fn backlit(times: f32) -> Stats {
         }),
         Shot {
             ev100: Some(13.0),
-            compensation: 0.0,
+            compensation,
         },
     )
 }
@@ -294,6 +305,55 @@ fn a_blown_sky_holds_back_at_most_a_stop_and_a_half() {
         s.target_ev - s.highlights_ev > 3.0 && (held - 1.5).abs() <= 0.05,
         "held {held}: {s:?}"
     );
+}
+
+#[test]
+fn smart_lighting_stays_off_for_an_ordinary_sky() {
+    let s = auto(&sky_scene(0.5, 1.0, None), sky_shot());
+    assert!(s.smart_lighting <= 10.0, "{s:?}");
+}
+
+#[test]
+fn smart_lighting_lifts_a_backlit_scene() {
+    let s = backlit(32.0);
+    assert!(s.smart_lighting >= 30.0, "{s:?}");
+    // Held back by a stop and a half: the full amount.
+    let s = backlit(1024.0);
+    assert!(s.smart_lighting >= 39.0, "{s:?}");
+}
+
+#[test]
+fn smart_lighting_leaves_night_alone() {
+    let s = auto(&night_scene(), night_shot());
+    assert!(s.smart_lighting == 0.0, "{s:?}");
+    let s = auto(
+        &night_scene(),
+        Shot {
+            ev100: Some(2.0),
+            compensation: -3.0,
+        },
+    );
+    assert!(s.smart_lighting == 0.0, "{s:?}");
+}
+
+#[test]
+fn smart_lighting_rises_with_deep_shadow_in_daylight() {
+    // Half the frame in deep shadow (0.06× grey), half in sun, nothing
+    // bright; a daylight exposure.
+    let (shade, sun) = (paint(FOLIAGE, 0.06), paint(SKY, 1.0));
+    let s = auto(
+        &scene(W, H, |x, y| {
+            textured(if y < H / 2 { shade } else { sun }, 0.25, x, y)
+        }),
+        Shot {
+            ev100: Some(13.0),
+            compensation: 0.0,
+        },
+    );
+    // The highlight cap is not what lifts it.
+    assert!(s.target_ev - s.highlights_ev < 0.5, "held: {s:?}");
+    assert!(s.dark_share > 0.3, "{s:?}");
+    assert!(s.smart_lighting >= 20.0, "{s:?}");
 }
 
 #[test]
