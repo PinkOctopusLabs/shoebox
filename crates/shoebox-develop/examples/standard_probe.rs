@@ -45,10 +45,25 @@
 //! overall as the mean of per-camera medians (each camera counts equally),
 //! for all pairs and for the target styles. Standard and Matrix side by
 //! side. Auto: its error against Standard's matched exposure, the shares
-//! within +-0.5 EV (all, with compensation, without), and Smart Lighting
-//! and Dehaze as Auto sets them. A pair that fails is listed as skipped
-//! with its reason; the run goes on. `--csv` writes the rows as they come;
-//! `--sheets` writes `ours | JPEG` PNGs 512 px tall (Standard).
+//! within +-0.5 EV (all, with compensation, without, and by the camera's
+//! dynamic-range processing: Active D-Lighting or DRO on or off, from
+//! `styles.csv`), and Smart Lighting and Dehaze as Auto sets them. Auto's
+//! whole render (everything `auto::settings` sets: exposure, Smart
+//! Lighting, Dehaze, noise reduction, sharpening) is also compared with the
+//! JPEG: its median dL and its clipping against the JPEG's, so "a dark
+//! exposure that Smart Lighting lifts" is told apart from "dark". A pair
+//! that fails is listed as skipped with its reason; the run goes on.
+//!
+//! Options: `--csv <file>` writes the rows (in order, as they come);
+//! `--sheets <dir>` writes PNGs 512 px tall: Standard at the JPEG's
+//! exposure | Auto's whole render | the JPEG. `--only <names>` runs only
+//! these pairs (comma-separated names as printed, or a file of them, one a
+//! line). `--jobs <n>` runs n pairs at once (default 4). `--auto-only
+//! <csv>`: Auto alone, for tuning it once the look is settled: each pair's
+//! matched exposure, camera JPEG and look columns are taken from an
+//! earlier run's CSV (the matched exposure depends on Standard's curve, so
+//! only while the look's constants are unchanged); pairs not in it are
+//! skipped.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
@@ -189,6 +204,17 @@ impl Side {
         r[11] = self.clip_jpeg;
         r
     }
+
+    fn from_row(r: [f32; Self::COLS]) -> Self {
+        Self {
+            dl: r[0],
+            span: r[1],
+            chroma: [r[2], r[3], r[4], r[5]],
+            hue: [r[6], r[7], r[8], r[9]],
+            clip_ours: r[10],
+            clip_jpeg: r[11],
+        }
+    }
 }
 
 const COLUMNS: [&str; Side::COLS] = [
@@ -254,6 +280,9 @@ struct Pair {
     model: String,
     style: String,
     group: &'static str,
+    /// The camera's dynamic-range processing for the JPEG (Active
+    /// D-Lighting, else DRO) as `styles.csv` has it; empty when unknown.
+    dr: String,
     ev100: Option<f32>,
     compensation: f32,
     lens_matched: bool,
@@ -271,6 +300,39 @@ struct Pair {
     key_ev: f32,
     highlights_ev: f32,
     target_ev: f32,
+    /// Auto's exposure before rounding and clamping.
+    exposure_ev: f32,
+    scene_ev100: Option<f32>,
+    dark_share: f32,
+    standard: Side,
+    matrix: Side,
+    /// Auto's whole render (all of `auto::settings`) against the JPEG.
+    auto: Side,
+}
+
+impl Pair {
+    /// Dynamic-range processing was on for the camera's JPEG.
+    fn dr_on(&self) -> bool {
+        !self.dr.is_empty() && !self.dr.eq_ignore_ascii_case("off")
+    }
+}
+
+/// A pair's style (Picture Control or Creative Style) and dynamic-range
+/// processing, from `styles.csv`.
+#[derive(Clone, Debug, Default)]
+struct Style {
+    name: String,
+    dr: String,
+}
+
+/// What an earlier run found for a pair (`--auto-only`): the exposure truth,
+/// which camera JPEG passed and the look columns, kept as they were.
+#[derive(Clone, Debug)]
+struct Prior {
+    jpeg_ev_std: f32,
+    jpeg_ev_mat: f32,
+    embedded: bool,
+    lens_matched: bool,
     standard: Side,
     matrix: Side,
 }
@@ -297,7 +359,30 @@ fn to_rgb8(img: &cpu::raw::Rgb) -> Rgb8 {
     Rgb8::new(img.width as u32, img.height as u32, cpu::to_u8(img)).expect("an image")
 }
 
-/// Render `s` (lens corrections on) at the exposure matching `jpeg`'s
+/// A look's settings: `profile`, lens corrections on, `ev`, the rest default.
+fn look_settings(profile: Profile, ev: f32) -> Settings {
+    let mut s = Settings::default();
+    s.modules.input_colour.profile = profile;
+    s.modules.lens.enabled = true;
+    s.modules.exposure.ev = f64::from(ev);
+    s
+}
+
+/// Render `s` at the proxy's size, 8-bit sRGB; and whether a lens grid was
+/// found.
+fn render_as(inp: &Input, src: &cpu::Demosaiced, s: &Settings) -> (Rgb8, bool) {
+    let o = Options {
+        long_edge: Some(LONG_EDGE),
+        orientation: inp.orientation,
+        target: cpu::Target::Srgb,
+    };
+    let mut f = cpu::frame(&inp.raw, src, s, &o);
+    f.sharp = true;
+    let grid = f.lens.is_some();
+    (to_rgb8(&cpu::apply_from(src, s, &f, true)), grid)
+}
+
+/// Render `profile` (lens corrections on) at the exposure matching `jpeg`'s
 /// median; the image as 8-bit sRGB, the exposure and whether a lens grid
 /// was found.
 fn render(
@@ -307,30 +392,21 @@ fn render(
     profile: Profile,
     jpeg: &Rgb8,
 ) -> (Rgb8, f32, bool) {
-    let mut s = Settings::default();
-    s.modules.input_colour.profile = profile;
-    s.modules.lens.enabled = true;
-    let ev = jpeg_ev(&inp.raw, ev_src, &s, jpeg);
-    s.modules.exposure.ev = f64::from(ev);
-    let o = Options {
-        long_edge: Some(LONG_EDGE),
-        orientation: inp.orientation,
-        target: cpu::Target::Srgb,
-    };
-    let mut f = cpu::frame(&inp.raw, src, &s, &o);
-    f.sharp = true;
-    let grid = f.lens.is_some();
-    let img = cpu::apply_from(src, &s, &f, true);
-    (to_rgb8(&img), ev, grid)
+    let ev = jpeg_ev(&inp.raw, ev_src, &look_settings(profile, 0.0), jpeg);
+    let (img, grid) = render_as(inp, src, &look_settings(profile, ev));
+    (img, ev, grid)
 }
 
-/// Run one pair; `sheet` receives Standard's render and the resized JPEG.
+/// Run one pair; `sheet` receives Standard's render, Auto's and the resized
+/// JPEG. With `prior` (`--auto-only`), the look and the exposure truth are
+/// the earlier run's and only Auto is measured.
 fn run_one(
     name: &str,
-    style: &str,
+    style: &Style,
     inp: &Input,
     jpeg_full: &Rgb8,
     embedded: bool,
+    prior: Option<&Prior>,
     sheet: Option<&Path>,
 ) -> Result<Pair, String> {
     let src =
@@ -367,6 +443,100 @@ fn run_one(
     } else {
         resize_linear(jpeg_full, cw, ch)
     };
+    let looks = match prior {
+        Some(p) => {
+            // As the earlier run measured it; Standard is rendered again
+            // only for a sheet.
+            let std_img = sheet.is_some().then(|| {
+                let s = look_settings(Profile::Standard, p.jpeg_ev_std);
+                centre(&render_as(inp, &src, &s).0, cw, ch)
+            });
+            Looks {
+                standard: p.standard,
+                matrix: p.matrix,
+                ev_std: p.jpeg_ev_std,
+                ev_mat: p.jpeg_ev_mat,
+                grid: p.lens_matched,
+                std_img,
+            }
+        }
+        None => measure_looks(inp, &src, &jpeg, (w, h), (cw, ch), cropped)?,
+    };
+    // Auto, on the same source: its exposure, and its whole render.
+    let stats = auto::measure(&inp.raw, &src, &inp.shot);
+    let base = {
+        let mut s = Settings::default();
+        s.modules.input_colour.profile = Profile::Standard;
+        s
+    };
+    let a = auto::settings(&base, &stats, inp.iso, src.lens.is_some(), None);
+    let auto_ev = a.modules.exposure.ev as f32;
+    let (auto_full, _) = render_as(inp, &src, &a);
+    if (auto_full.width, auto_full.height) != (w, h) {
+        return Err(format!(
+            "Auto's render is {}×{}, expected {w}×{h}",
+            auto_full.width, auto_full.height
+        ));
+    }
+    let auto_img = centre(&auto_full, cw, ch);
+    let auto = compare(&auto_img.px, &jpeg.px, cw as usize, ch as usize);
+    if let Some(dir) = sheet {
+        let mut panels: Vec<&Rgb8> = looks.std_img.iter().collect();
+        panels.extend([&auto_img, &jpeg]);
+        write_sheet(dir, name, &panels).map_err(|e| format!("sheet: {e}"))?;
+    }
+    Ok(Pair {
+        name: name.to_string(),
+        model: inp.raw.model.clone(),
+        style: style.name.clone(),
+        group: group_of(&style.name),
+        dr: style.dr.clone(),
+        ev100: inp.shot.ev100,
+        compensation: inp.shot.compensation,
+        lens_matched: looks.grid,
+        cropped,
+        embedded,
+        jpeg_ev_std: looks.ev_std,
+        jpeg_ev_mat: looks.ev_mat,
+        auto_ev,
+        auto_err: auto_ev - looks.ev_std,
+        smart_lighting: a.modules.smart_lighting.strength as f32,
+        dehaze: a.modules.dehaze.amount as f32,
+        haze: stats.haze,
+        key_ev: stats.key_ev,
+        highlights_ev: stats.highlights_ev,
+        target_ev: stats.target_ev,
+        exposure_ev: stats.exposure_ev,
+        scene_ev100: stats.scene_ev100,
+        dark_share: stats.dark_share,
+        standard: looks.standard,
+        matrix: looks.matrix,
+        auto,
+    })
+}
+
+/// Standard's and Matrix's numbers for a pair, at their matched exposures.
+struct Looks {
+    standard: Side,
+    matrix: Side,
+    ev_std: f32,
+    ev_mat: f32,
+    grid: bool,
+    /// Standard's render, cut to the JPEG's shape (for a sheet).
+    std_img: Option<Rgb8>,
+}
+
+/// Render Standard and Matrix at the exposures matching the JPEG and
+/// compare them with it. `(w, h)`: the proxy's upright size; `(cw, ch)`:
+/// the JPEG's shape within it (`cropped`: another aspect).
+fn measure_looks(
+    inp: &Input,
+    src: &cpu::Demosaiced,
+    jpeg: &Rgb8,
+    (w, h): (u32, u32),
+    (cw, ch): (u32, u32),
+    cropped: bool,
+) -> Result<Looks, String> {
     // The exposure truth compares like with like: on a crop, over the same
     // middle of the source, with the lens treatment of the full frame (its
     // vignetting gain and fill zoom baked in, as `auto::scene_values`
@@ -380,7 +550,7 @@ fn run_one(
             orientation: inp.orientation,
             target: cpu::Target::Srgb,
         };
-        let grid = cpu::frame(&inp.raw, &src, &s, &o).lens;
+        let grid = cpu::frame(&inp.raw, src, &s, &o).lens;
         let (sw, sh) = (src.rgb.width, src.rgb.height);
         let (cx, cy) = if inp.orientation >= 5 {
             (ch as usize, cw as usize)
@@ -401,9 +571,9 @@ fn run_one(
         }
         cpu::Demosaiced::new(rgb, src.as_shot, src.referred)
     });
-    let ev_src = cropped_src.as_ref().unwrap_or(&src);
-    let (std_full, ev_std, grid) = render(inp, &src, ev_src, Profile::Standard, &jpeg);
-    let (mat_full, ev_mat, _) = render(inp, &src, ev_src, Profile::Matrix, &jpeg);
+    let ev_src = cropped_src.as_ref().unwrap_or(src);
+    let (std_full, ev_std, grid) = render(inp, src, ev_src, Profile::Standard, jpeg);
+    let (mat_full, ev_mat, _) = render(inp, src, ev_src, Profile::Matrix, jpeg);
     // A black (or white) JPEG's median can't be matched: the search ends at
     // its limit, and the pair says nothing about the look.
     if ev_std.abs() > 7.9 || ev_mat.abs() > 7.9 {
@@ -418,49 +588,20 @@ fn run_one(
         ));
     }
     let (std_img, mat_img) = (centre(&std_full, cw, ch), centre(&mat_full, cw, ch));
-    let corr = luma_correlation(&std_img, &jpeg);
+    let corr = luma_correlation(&std_img, jpeg);
     if corr < MIN_CORRELATION {
         return Err(format!(
             "no shared structure: luminance correlation {corr:.2} at 48 px (a near-black or featureless frame, or a different photo)"
         ));
     }
     let (w, h) = (cw as usize, ch as usize);
-    let standard = compare(&std_img.px, &jpeg.px, w, h);
-    let matrix = compare(&mat_img.px, &jpeg.px, w, h);
-    // Auto, on the same source.
-    let stats = auto::measure(&inp.raw, &src, &inp.shot);
-    let base = {
-        let mut s = Settings::default();
-        s.modules.input_colour.profile = Profile::Standard;
-        s
-    };
-    let a = auto::settings(&base, &stats, inp.iso, src.lens.is_some(), None);
-    let auto_ev = a.modules.exposure.ev as f32;
-    if let Some(dir) = sheet {
-        write_sheet(dir, name, &std_img, &jpeg).map_err(|e| format!("sheet: {e}"))?;
-    }
-    Ok(Pair {
-        name: name.to_string(),
-        model: inp.raw.model.clone(),
-        style: style.to_string(),
-        group: group_of(style),
-        ev100: inp.shot.ev100,
-        compensation: inp.shot.compensation,
-        lens_matched: grid,
-        cropped,
-        embedded,
-        jpeg_ev_std: ev_std,
-        jpeg_ev_mat: ev_mat,
-        auto_ev,
-        auto_err: auto_ev - ev_std,
-        smart_lighting: a.modules.smart_lighting.strength as f32,
-        dehaze: a.modules.dehaze.amount as f32,
-        haze: stats.haze,
-        key_ev: stats.key_ev,
-        highlights_ev: stats.highlights_ev,
-        target_ev: stats.target_ev,
-        standard,
-        matrix,
+    Ok(Looks {
+        standard: compare(&std_img.px, &jpeg.px, w, h),
+        matrix: compare(&mat_img.px, &jpeg.px, w, h),
+        ev_std,
+        ev_mat,
+        grid,
+        std_img: Some(std_img),
     })
 }
 
@@ -565,14 +706,15 @@ fn centre(i: &Rgb8, w: u32, h: u32) -> Rgb8 {
 /// NEF's own. `notes` are why earlier candidates were dropped.
 fn run_pair(
     name: &str,
-    style: &str,
+    style: &Style,
     inp: &Input,
     candidates: &[(bool, Rgb8)],
     mut notes: Vec<String>,
+    prior: Option<&Prior>,
     sheet: Option<&Path>,
 ) -> Result<Pair, String> {
     for (embedded, jpeg) in candidates {
-        match run_one(name, style, inp, jpeg, *embedded, sheet) {
+        match run_one(name, style, inp, jpeg, *embedded, prior, sheet) {
             Ok(p) => return Ok(p),
             Err(e) => notes.push(format!(
                 "{}: {e}",
@@ -587,18 +729,20 @@ fn run_pair(
     Err(notes.join("; "))
 }
 
-fn write_sheet(dir: &Path, name: &str, ours: &Rgb8, jpeg: &Rgb8) -> std::io::Result<()> {
+/// The images side by side, each fitted to the sheet's height.
+fn write_sheet(dir: &Path, name: &str, panels: &[&Rgb8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let fit = |i: &Rgb8| {
         let w = (u64::from(i.width) * u64::from(SHEET_HEIGHT) / u64::from(i.height)).max(1) as u32;
         i.resize(w, SHEET_HEIGHT)
     };
-    let (a, b) = (fit(ours), fit(jpeg));
-    let width = a.width + b.width;
+    let fitted: Vec<Rgb8> = panels.iter().map(|i| fit(i)).collect();
+    let width = fitted.iter().map(|i| i.width).sum();
     let mut px = Vec::with_capacity((width * SHEET_HEIGHT * 3) as usize);
     for y in 0..SHEET_HEIGHT as usize {
-        px.extend_from_slice(&a.px[y * a.width as usize * 3..][..a.width as usize * 3]);
-        px.extend_from_slice(&b.px[y * b.width as usize * 3..][..b.width as usize * 3]);
+        for i in &fitted {
+            px.extend_from_slice(&i.px[y * i.width as usize * 3..][..i.width as usize * 3]);
+        }
     }
     let f = std::fs::File::create(dir.join(format!("{}.png", name.replace('/', "_"))))?;
     let mut e = png::Encoder::new(std::io::BufWriter::new(f), width, SHEET_HEIGHT);
@@ -666,8 +810,9 @@ fn find_pairs(dir: &Path) -> (Vec<(PathBuf, PathBuf)>, Vec<PathBuf>) {
 }
 
 /// `styles.csv`: path (as exiftool wrote it, relative to the folder) →
-/// the style name (Nikon Picture Control, else Sony Creative Style).
-fn read_styles(dir: &Path) -> BTreeMap<String, String> {
+/// the style name (Nikon Picture Control, else Sony Creative Style) and
+/// the dynamic-range processing (Active D-Lighting, else DRO).
+fn read_styles(dir: &Path) -> BTreeMap<String, Style> {
     let mut out = BTreeMap::new();
     let Ok(text) = std::fs::read_to_string(dir.join("styles.csv")) else {
         return out;
@@ -689,17 +834,25 @@ fn read_styles(dir: &Path) -> BTreeMap<String, String> {
     ) else {
         return out;
     };
+    let (adl, dro) = (col("ActiveD-Lighting"), col("DynamicRangeOptimizer"));
     for l in lines {
         let c = split(l);
         let get = |i: Option<usize>| i.and_then(|i| c.get(i)).filter(|v| !v.is_empty());
         if let Some(style) = get(pc).or(get(cs)) {
-            out.insert(c[f].to_ascii_lowercase(), style.clone());
+            let dr = get(adl).or(get(dro)).cloned().unwrap_or_default();
+            out.insert(
+                c[f].to_ascii_lowercase(),
+                Style {
+                    name: style.clone(),
+                    dr,
+                },
+            );
         }
     }
     out
 }
 
-fn style_of(styles: &BTreeMap<String, String>, dir: &Path, raw: &Path, jpg: &Path) -> String {
+fn style_of(styles: &BTreeMap<String, Style>, dir: &Path, raw: &Path, jpg: &Path) -> Style {
     for p in [raw, jpg] {
         let rel = p
             .strip_prefix(dir)
@@ -710,18 +863,60 @@ fn style_of(styles: &BTreeMap<String, String>, dir: &Path, raw: &Path, jpg: &Pat
             return s.clone();
         }
     }
-    String::new()
+    Style::default()
+}
+
+/// An earlier run's CSV (`--auto-only`): pair name → what it found.
+fn read_prior(path: &Path) -> Result<BTreeMap<String, Prior>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut lines = text.lines();
+    let head: Vec<&str> = lines.next().ok_or("an empty CSV")?.split(',').collect();
+    let col = |n: &str| {
+        head.iter()
+            .position(|h| *h == n)
+            .ok_or(format!("no column {n} in {}", path.display()))
+    };
+    let (name, source, grid) = (col("name")?, col("jpeg_source")?, col("lens_grid")?);
+    let (ev_std, ev_mat) = (col("jpeg_ev_standard")?, col("jpeg_ev_matrix")?);
+    let side_cols = |look: &str| -> Result<Vec<usize>, String> {
+        COLUMNS
+            .iter()
+            .map(|c| col(&format!("{look}_{}", c.replace(':', "_"))))
+            .collect()
+    };
+    let (std_cols, mat_cols) = (side_cols("standard")?, side_cols("matrix")?);
+    let mut out = BTreeMap::new();
+    for l in lines {
+        let c: Vec<&str> = l.split(',').collect();
+        let text = |i: usize| c.get(i).copied().unwrap_or("");
+        let num = |i: usize| text(i).parse::<f32>().unwrap_or(f32::NAN);
+        let side = |cols: &[usize]| Side::from_row(std::array::from_fn(|k| num(cols[k])));
+        out.insert(
+            text(name).to_string(),
+            Prior {
+                jpeg_ev_std: num(ev_std),
+                jpeg_ev_mat: num(ev_mat),
+                embedded: text(source) == "embedded",
+                lens_matched: text(grid) == "true",
+                standard: side(&std_cols),
+                matrix: side(&mat_cols),
+            },
+        );
+    }
+    Ok(out)
 }
 
 /// A pair's raw, its camera JPEG candidates (embedded or not) and why earlier ones were dropped.
 type Loaded = (Input, Vec<(bool, Rgb8)>, Vec<String>);
 
-/// A pair's inputs from its files.
+/// A pair's inputs from its files. `only`: the one camera JPEG an earlier
+/// run used (embedded or not); else the sibling then the NEF's own.
 fn load(
     raw_path: &Path,
     jpg: &Path,
     cache: &DngCache,
     converter: Option<&Converter>,
+    only: Option<bool>,
 ) -> Result<Loaded, String> {
     let bytes = std::fs::read(raw_path).map_err(|e| format!("reading the raw: {e}"))?;
     let source = if needs_dng(&bytes) {
@@ -756,7 +951,7 @@ fn load(
     };
     // The NEF's own largest JPEG: the camera's render, with the Picture
     // Control, turned as the raw is.
-    let is_nef = Format::from_path(raw_path) == Some(Format::Nef);
+    let is_nef = Format::from_path(raw_path) == Some(Format::Nef) && only != Some(false);
     let embedded = is_nef
         .then(|| shoebox_decode::nef::jpg_from_raw(&bytes))
         .and_then(Result::ok)
@@ -771,7 +966,9 @@ fn load(
     let jinfo = shoebox_core::exif::read(&jbytes);
     // Two files with one name aren't always one photo (renamed apart, or a
     // second in the same second): the capture times must agree.
-    if let (Some(a), Some(b)) = (info.capture_time.as_deref(), jinfo.capture_time.as_deref())
+    if only == Some(true) {
+        // The earlier run used the NEF's own.
+    } else if let (Some(a), Some(b)) = (info.capture_time.as_deref(), jinfo.capture_time.as_deref())
         && a != b
     {
         notes.push(format!(
@@ -831,12 +1028,27 @@ struct AutoRow {
     comp_n: usize,
     within_comp: f32,
     within_plain: f32,
+    /// Within ±0.5 by the camera's dynamic-range processing (on, off).
+    dr_n: [usize; 2],
+    within_dr: [f32; 2],
     sl: f32,
     sl_pos: f32,
     dehaze: f32,
     dehaze_pos: f32,
     jpeg_ev: f32,
+    /// Auto's whole render against the JPEG: median dL; mean clipped
+    /// shares (Auto, Standard at the JPEG's exposure, the JPEG); the share
+    /// of pairs where Auto clips more than half a percent of the frame more
+    /// than the JPEG.
+    whole_dl: f32,
+    clip_auto: f32,
+    clip_std: f32,
+    clip_jpeg: f32,
+    clips_more: f32,
 }
+
+/// Auto's whole render clips this much more of the frame than the JPEG.
+const CLIPS_MORE: f32 = 0.005;
 
 fn share(v: &[&Pair], f: impl Fn(&Pair) -> bool) -> f32 {
     if v.is_empty() {
@@ -859,6 +1071,10 @@ fn auto_total(pairs: &[&Pair]) -> AutoRow {
         .copied()
         .filter(|p| p.compensation == 0.0)
         .collect();
+    let dr =
+        |on: bool| -> Vec<&Pair> { pairs.iter().copied().filter(|p| p.dr_on() == on).collect() };
+    let (on, off) = (dr(true), dr(false));
+    let avg = |f: fn(&Pair) -> f32| mean(&pairs.iter().map(|p| f(p)).collect::<Vec<_>>());
     AutoRow {
         n: pairs.len(),
         err: med(|p| p.auto_err),
@@ -867,11 +1083,18 @@ fn auto_total(pairs: &[&Pair]) -> AutoRow {
         comp_n: comp.len(),
         within_comp: share(&comp, ok),
         within_plain: share(&plain, ok),
+        dr_n: [on.len(), off.len()],
+        within_dr: [share(&on, ok), share(&off, ok)],
         sl: med(|p| p.smart_lighting),
         sl_pos: share(pairs, |p| p.smart_lighting > 0.0),
         dehaze: med(|p| p.dehaze),
         dehaze_pos: share(pairs, |p| p.dehaze > 0.0),
         jpeg_ev: med(|p| p.jpeg_ev_std),
+        whole_dl: med(|p| p.auto.dl),
+        clip_auto: avg(|p| p.auto.clip_ours),
+        clip_std: avg(|p| p.standard.clip_ours),
+        clip_jpeg: avg(|p| p.auto.clip_jpeg),
+        clips_more: share(pairs, |p| p.auto.clip_ours > p.auto.clip_jpeg + CLIPS_MORE),
     }
 }
 
@@ -885,11 +1108,18 @@ fn auto_equal_weight(rows: &[AutoRow]) -> AutoRow {
         comp_n: rows.iter().map(|r| r.comp_n).sum(),
         within_comp: m(|r| r.within_comp),
         within_plain: m(|r| r.within_plain),
+        dr_n: [0, 1].map(|i| rows.iter().map(|r| r.dr_n[i]).sum()),
+        within_dr: [m(|r| r.within_dr[0]), m(|r| r.within_dr[1])],
         sl: m(|r| r.sl),
         sl_pos: m(|r| r.sl_pos),
         dehaze: m(|r| r.dehaze),
         dehaze_pos: m(|r| r.dehaze_pos),
         jpeg_ev: m(|r| r.jpeg_ev),
+        whole_dl: m(|r| r.whole_dl),
+        clip_auto: m(|r| r.clip_auto),
+        clip_std: m(|r| r.clip_std),
+        clip_jpeg: m(|r| r.clip_jpeg),
+        clips_more: m(|r| r.clips_more),
     }
 }
 
@@ -931,8 +1161,8 @@ fn print_side(label: &str, std: &Row, mat: &Row) {
 
 fn print_auto(label: &str, a: &AutoRow) {
     println!(
-        "{label:<34} {:>4}  err med {} |err| med {}  within ±0.5: {} (comp≠0: {} of {}; comp=0: {})  \
-         jpeg_ev med {}  SL med {} (>0: {})  dehaze med {} (>0: {})",
+        "{label:<34} {:>4}  err med {} |err| med {}  within ±0.5: {} (comp≠0: {} of {}; comp=0: {}; \
+         DR on: {} of {}; DR off: {} of {})  jpeg_ev med {}  SL med {} (>0: {})  dehaze med {} (>0: {})",
         a.n,
         f(a.err, 6, 2),
         f(a.abs_err, 5, 2),
@@ -940,11 +1170,26 @@ fn print_auto(label: &str, a: &AutoRow) {
         f(a.within_comp * 100.0, 5, 1),
         a.comp_n,
         f(a.within_plain * 100.0, 5, 1),
+        f(a.within_dr[0] * 100.0, 5, 1),
+        a.dr_n[0],
+        f(a.within_dr[1] * 100.0, 5, 1),
+        a.dr_n[1],
         f(a.jpeg_ev, 5, 2),
         f(a.sl, 4, 1),
         f(a.sl_pos * 100.0, 5, 1),
         f(a.dehaze, 4, 1),
         f(a.dehaze_pos * 100.0, 5, 1),
+    );
+    println!(
+        "{:<40} Auto's whole render: dL med {}; clipped (mean %): Auto {}, Standard at the JPEG's ev {}, JPEG {}; \
+         pairs where Auto clips {:.1}% more than the JPEG: {}%",
+        "",
+        f(a.whole_dl, 6, 2),
+        f(a.clip_auto * 100.0, 5, 2),
+        f(a.clip_std * 100.0, 5, 2),
+        f(a.clip_jpeg * 100.0, 5, 2),
+        CLIPS_MORE * 100.0,
+        f(a.clips_more * 100.0, 5, 1),
     );
 }
 
@@ -953,10 +1198,16 @@ fn totals(pairs: &[Pair]) {
     let mut models: BTreeMap<&str, Vec<&Pair>> = BTreeMap::new();
     let mut groups: BTreeMap<&str, Vec<&Pair>> = BTreeMap::new();
     let mut both: BTreeMap<(&str, &str), Vec<&Pair>> = BTreeMap::new();
+    // Target styles by camera and dynamic-range processing (on/off).
+    let mut by_dr: BTreeMap<(&str, &str), Vec<&Pair>> = BTreeMap::new();
     for p in pairs {
         models.entry(&p.model).or_default().push(p);
         groups.entry(p.group).or_default().push(p);
         both.entry((&p.model, p.group)).or_default().push(p);
+        if p.group == "target" {
+            let dr = if p.dr_on() { "DR on" } else { "DR off" };
+            by_dr.entry((&p.model, dr)).or_default().push(p);
+        }
     }
     let rows = |set: &[&Pair]| {
         (
@@ -985,6 +1236,11 @@ fn totals(pairs: &[Pair]) {
     for ((m, g), set) in &both {
         let (s, x) = rows(set);
         print_side(&format!("{m} / {g}"), &s, &x);
+    }
+    println!("-- target styles per camera model and dynamic-range processing (ADL / DRO)");
+    for ((m, d), set) in &by_dr {
+        let (s, x) = rows(set);
+        print_side(&format!("{m} / {d}"), &s, &x);
     }
     println!("-- overall: the mean of per-camera medians (each camera counts equally)");
     let overall = |only_target: bool| {
@@ -1026,6 +1282,10 @@ fn totals(pairs: &[Pair]) {
     println!("-- per camera model and style group");
     for ((m, g), set) in &both {
         print_auto(&format!("{m} / {g}"), &auto_total(set));
+    }
+    println!("-- target styles per camera model and dynamic-range processing (ADL / DRO)");
+    for ((m, d), set) in &by_dr {
+        print_auto(&format!("{m} / {d}"), &auto_total(set));
     }
     println!("-- overall");
     print_auto("all pairs, pooled", &auto_total(&all));
@@ -1071,9 +1331,9 @@ fn totals(pairs: &[Pair]) {
 
 fn csv_header() -> String {
     let mut h = String::from(
-        "name,model,style,group,ev100,compensation,lens_grid,cropped,jpeg_source,jpeg_ev_standard,jpeg_ev_matrix,auto_ev,auto_err,smart_lighting,dehaze,haze,key_ev,highlights_ev,target_ev",
+        "name,model,style,group,dr,ev100,compensation,lens_grid,cropped,jpeg_source,jpeg_ev_standard,jpeg_ev_matrix,auto_ev,auto_err,smart_lighting,dehaze,haze,key_ev,highlights_ev,target_ev,exposure_ev,scene_ev100,dark_share",
     );
-    for look in ["standard", "matrix"] {
+    for look in ["standard", "matrix", "auto"] {
         for c in COLUMNS {
             h.push_str(&format!(",{look}_{}", c.replace(':', "_")));
         }
@@ -1090,11 +1350,12 @@ fn csv_row(p: &Pair) -> String {
         }
     };
     let mut r = format!(
-        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
         p.name.replace(',', ";"),
         p.model.replace(',', ";"),
         p.style,
         p.group,
+        p.dr.replace(',', ";"),
         p.ev100.map_or(String::new(), n),
         n(p.compensation),
         p.lens_matched,
@@ -1110,8 +1371,11 @@ fn csv_row(p: &Pair) -> String {
         n(p.key_ev),
         n(p.highlights_ev),
         n(p.target_ev),
+        n(p.exposure_ev),
+        p.scene_ev100.map_or(String::new(), n),
+        n(p.dark_share),
     );
-    for s in [&p.standard, &p.matrix] {
+    for s in [&p.standard, &p.matrix, &p.auto] {
         for v in s.row() {
             r.push(',');
             r.push_str(&n(v));
@@ -1160,12 +1424,17 @@ fn self_test() -> Result<(), String> {
         target: cpu::Target::Srgb,
     };
     let jpeg = to_rgb8(&cpu::render_from(&inp.raw, &src, &s, &o, true));
+    let style = Style {
+        name: "Standard".into(),
+        dr: String::new(),
+    };
     let p = run_pair(
         "self-test",
-        "Standard",
+        &style,
         &inp,
         &[(false, jpeg)],
         Vec::new(),
+        None,
         None,
     )?;
     println!(
@@ -1237,27 +1506,62 @@ fn main() {
         return;
     }
     let mut folder = None;
-    let (mut csv, mut sheets) = (None, None);
+    let (mut csv, mut sheets, mut only, mut auto_only) = (None, None, None, None);
+    let mut jobs = 4usize;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--csv" => csv = it.next().map(PathBuf::from),
             "--sheets" => sheets = it.next().map(PathBuf::from),
+            "--only" => only = it.next().cloned(),
+            "--auto-only" => auto_only = it.next().map(PathBuf::from),
+            "--jobs" => jobs = it.next().and_then(|v| v.parse().ok()).unwrap_or(jobs),
             _ => folder = Some(PathBuf::from(a)),
         }
     }
     let Some(dir) = folder else {
-        eprintln!("usage: standard_probe <folder> [--csv <file>] [--sheets <dir>] | --self-test");
+        eprintln!(
+            "usage: standard_probe <folder> [--csv <file>] [--sheets <dir>] [--only <names|file>] \
+             [--jobs <n>] [--auto-only <earlier csv>] | --self-test"
+        );
         std::process::exit(2);
     };
     let started = Instant::now();
-    let (list, lone) = find_pairs(&dir);
+    let (mut list, mut lone) = find_pairs(&dir);
+    let name_of = |raw: &Path| {
+        raw.strip_prefix(&dir)
+            .unwrap_or(raw)
+            .with_extension("")
+            .display()
+            .to_string()
+    };
+    if let Some(only) = &only {
+        let text = std::fs::read_to_string(only).unwrap_or_else(|_| only.replace(',', "\n"));
+        let names: std::collections::BTreeSet<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        list.retain(|(raw, _)| names.contains(name_of(raw).as_str()));
+        lone.clear();
+    }
+    let prior = auto_only.as_ref().map(|p| match read_prior(p) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("--auto-only: {e}");
+            std::process::exit(2);
+        }
+    });
     let styles = read_styles(&dir);
     println!(
-        "{} pairs in {} ({} styles read)",
+        "{} pairs in {} ({} styles read){}",
         list.len(),
         dir.display(),
-        styles.len()
+        styles.len(),
+        auto_only.as_ref().map_or(String::new(), |p| format!(
+            "; Auto only: the look and the matched exposures are {}'s",
+            p.display()
+        ))
     );
     let cache = DngCache::new(
         &std::env::temp_dir().join("shoebox-standard-probe"),
@@ -1279,7 +1583,7 @@ fn main() {
             )
         })
         .collect();
-    let next = AtomicUsize::new(0);
+    let (next, work) = (AtomicUsize::new(0), AtomicUsize::new(0));
     std::thread::scope(|scope| {
         // Conversions run ahead on their own threads (the cache runs two
         // at once), in the order the main loop will want them.
@@ -1298,51 +1602,82 @@ fn main() {
                 });
             }
         }
-        for (k, (raw, jpg)) in list.iter().enumerate() {
-            let name = raw
-                .strip_prefix(&dir)
-                .unwrap_or(raw)
-                .with_extension("")
-                .display()
-                .to_string();
-            let style = style_of(&styles, &dir, raw, jpg);
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let (inp, candidates, notes) = load(raw, jpg, &cache, converter.as_ref())?;
-                run_pair(&name, &style, &inp, &candidates, notes, sheets.as_deref())
-            }))
-            .unwrap_or_else(|_| Err("panicked".to_string()));
-            match result {
-                Ok(p) => {
-                    println!(
-                        "[{}/{}] {}{} | {} | {} {} | ev100 {} comp {:+.2} | jpeg_ev {:+.2} auto {:+.2} (err {:+.2}) SL {:.1} dehaze {:.1} | Std dL {} span {} | Mat dL {} span {}",
-                        k + 1,
-                        list.len(),
-                        p.name,
-                        if p.embedded { " (embedded JPEG)" } else { "" },
-                        p.model,
-                        if p.style.is_empty() { "?" } else { &p.style },
-                        p.group,
-                        p.ev100.map_or("-".into(), |v| format!("{v:.1}")),
-                        p.compensation,
-                        p.jpeg_ev_std,
-                        p.auto_ev,
-                        p.auto_err,
-                        p.smart_lighting,
-                        p.dehaze,
-                        f(p.standard.dl, 5, 1),
-                        f(p.standard.span, 5, 2),
-                        f(p.matrix.dl, 5, 1),
-                        f(p.matrix.span, 5, 2),
-                    );
-                    if let Some(w) = csv_out.as_mut() {
-                        writeln!(w, "{}", csv_row(&p)).unwrap();
-                        w.flush().unwrap();
+        // Pairs run `jobs` at once; results are reported in the list's order.
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, String, Result<Pair, String>)>();
+        for _ in 0..jobs.max(1) {
+            let tx = tx.clone();
+            let (work, list, name_of) = (&work, &list, &name_of);
+            let (styles, dir, cache, converter) = (&styles, &dir, &cache, converter.as_ref());
+            let (prior, sheets) = (prior.as_ref(), sheets.as_deref());
+            scope.spawn(move || {
+                loop {
+                    let k = work.fetch_add(1, Ordering::Relaxed);
+                    let Some((raw, jpg)) = list.get(k) else { break };
+                    let name = name_of(raw);
+                    let style = style_of(styles, dir, raw, jpg);
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let earlier = match prior {
+                            Some(m) => Some(
+                                m.get(&name.replace(',', ";"))
+                                    .ok_or("not measured in the earlier run")?,
+                            ),
+                            None => None,
+                        };
+                        let only = earlier.map(|e| e.embedded);
+                        let (inp, candidates, notes) = load(raw, jpg, cache, converter, only)?;
+                        run_pair(&name, &style, &inp, &candidates, notes, earlier, sheets)
+                    }))
+                    .unwrap_or_else(|_| Err("panicked".to_string()));
+                    if tx.send((k, name, result)).is_err() {
+                        break;
                     }
-                    done.push(p);
                 }
-                Err(e) => {
-                    println!("[{}/{}] {name}: SKIPPED: {e}", k + 1, list.len());
-                    skipped.push((name, e));
+            });
+        }
+        drop(tx);
+        let mut pending = BTreeMap::new();
+        let mut emit = 0;
+        for (k, name, result) in rx {
+            pending.insert(k, (name, result));
+            while let Some((name, result)) = pending.remove(&emit) {
+                emit += 1;
+                match result {
+                    Ok(p) => {
+                        println!(
+                            "[{}/{}] {}{} | {} | {} {} {} | ev100 {} comp {:+.2} | jpeg_ev {:+.2} auto {:+.2} (err {:+.2}) SL {:.1} dehaze {:.1} | Std dL {} span {} | Mat dL {} span {} | Auto dL {} clip {:.4} (JPEG {:.4})",
+                            emit,
+                            list.len(),
+                            p.name,
+                            if p.embedded { " (embedded JPEG)" } else { "" },
+                            p.model,
+                            if p.style.is_empty() { "?" } else { &p.style },
+                            p.group,
+                            if p.dr_on() { "DR on" } else { "DR off" },
+                            p.ev100.map_or("-".into(), |v| format!("{v:.1}")),
+                            p.compensation,
+                            p.jpeg_ev_std,
+                            p.auto_ev,
+                            p.auto_err,
+                            p.smart_lighting,
+                            p.dehaze,
+                            f(p.standard.dl, 5, 1),
+                            f(p.standard.span, 5, 2),
+                            f(p.matrix.dl, 5, 1),
+                            f(p.matrix.span, 5, 2),
+                            f(p.auto.dl, 5, 1),
+                            p.auto.clip_ours,
+                            p.auto.clip_jpeg,
+                        );
+                        if let Some(w) = csv_out.as_mut() {
+                            writeln!(w, "{}", csv_row(&p)).unwrap();
+                            w.flush().unwrap();
+                        }
+                        done.push(p);
+                    }
+                    Err(e) => {
+                        println!("[{emit}/{}] {name}: SKIPPED: {e}", list.len());
+                        skipped.push((name, e));
+                    }
                 }
             }
         }
