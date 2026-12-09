@@ -24,6 +24,10 @@
 //! - **Soft cap**: past `highlights_ev`, half the excess is held back, at
 //!   most [`MAX_HOLD`]; the rest is left to the curve's shoulder (and Smart
 //!   Lighting). It only ever lowers exposure.
+//! - **Never lifted past the highlights**: a positive exposure (an
+//!   underexposed frame brought up, or positive compensation) stops at
+//!   `highlights_ev` (at 0 when that's negative), so Auto never brightens
+//!   a frame into clipping it didn't have.
 //!
 //! The constants are start values (2026-12-09), chosen so the synthetic
 //! scenes of `tests/auto.rs` come out right; the yardstick
@@ -91,7 +95,8 @@ pub struct Shot {
 /// lens corrections on, through Standard), and the exposure it chose.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Stats {
-    /// Auto's exposure (before clamping and rounding).
+    /// Auto's exposure (before clamping and rounding): the target less the
+    /// soft cap's hold, a positive one no higher than `highlights_ev`.
     pub exposure_ev: f32,
     /// Smart Lighting's strength, 0–40 (0 for now).
     pub smart_lighting: f32,
@@ -255,6 +260,14 @@ pub fn measure(raw: &RawImage, src: &Demosaiced, shot: &Shot) -> Stats {
     // The soft cap: half the excess over the highlights, at most MAX_HOLD.
     let hold = (0.5 * (target_ev - highlights_ev).max(0.0)).min(MAX_HOLD);
     let exposure_ev = target_ev - hold;
+    // Never lifted past the highlights (compensation included): a positive
+    // exposure stops at `highlights_ev`, or at 0 when that's below 0, so it
+    // stays continuous through 0.
+    let exposure_ev = if exposure_ev > 0.0 {
+        exposure_ev.min(highlights_ev.max(0.0))
+    } else {
+        exposure_ev
+    };
     // Haze lifts the darkest channel everywhere: its median against the
     // highlights. (Clear scenes have dark shadows somewhere in every colour;
     // a night scene's darkest channel is near black beside its lights.)

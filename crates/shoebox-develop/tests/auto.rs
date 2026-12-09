@@ -245,12 +245,27 @@ fn a_low_key_interior_stays_dark() {
 }
 
 #[test]
-fn a_blown_sky_holds_back_at_most_a_stop_and_a_half() {
-    // Backlit: 40% sky five stops over (past Standard's white, four up)
-    // over a foreground two stops under.
-    let (sky, ground) = (paint([0.9, 0.95, 1.0], 32.0), paint(FOLIAGE, 0.25));
-    let line = (0.4 * H as f32) as usize;
+fn an_underexposed_frame_never_lifts_past_its_highlights() {
+    // The sky two stops under with a 2% window at 4× grey in the raw: the
+    // key wants +2.1, the window allows +1.6.
     let s = auto(
+        &sky_scene(0.5, 0.25, Some((0.02, 16.0))),
+        Shot {
+            ev100: Some(16.0),
+            compensation: 0.0,
+        },
+    );
+    assert!(
+        s.exposure_ev > 0.0 && s.exposure_ev <= s.highlights_ev + 1e-3,
+        "{s:?}"
+    );
+}
+
+/// Backlit: 40% sky `times` grey over a foreground two stops under.
+fn backlit(times: f32) -> Stats {
+    let (sky, ground) = (paint([0.9, 0.95, 1.0], times), paint(FOLIAGE, 0.25));
+    let line = (0.4 * H as f32) as usize;
+    auto(
         &scene(W, H, |x, y| {
             if y < line {
                 sky
@@ -262,9 +277,23 @@ fn a_blown_sky_holds_back_at_most_a_stop_and_a_half() {
             ev100: Some(13.0),
             compensation: 0.0,
         },
-    );
+    )
+}
+
+#[test]
+fn a_blown_sky_holds_back_at_most_a_stop_and_a_half() {
+    // Five stops over (past Standard's white, four up): held back some.
+    let s = backlit(32.0);
     let held = s.target_ev - s.exposure_ev;
     assert!(held > 0.0 && held <= 1.5, "held {held}: {s:?}");
+    // Ten stops over, more than three past the highlights: a stop and a
+    // half, no more.
+    let s = backlit(1024.0);
+    let held = s.target_ev - s.exposure_ev;
+    assert!(
+        s.target_ev - s.highlights_ev > 3.0 && (held - 1.5).abs() <= 0.05,
+        "held {held}: {s:?}"
+    );
 }
 
 #[test]
