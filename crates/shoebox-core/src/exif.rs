@@ -56,6 +56,13 @@ impl ExifInfo {
         let v = (t * iso / (n * n)).log2();
         v.is_finite().then_some(v)
     }
+
+    /// How bright the scene was: EV100, log2(N²/t) − log2(ISO/100).
+    /// None when the aperture, exposure time or ISO is missing or zero.
+    pub fn ev100(&self) -> Option<f64> {
+        let v = 100f64.log2() - self.captured_stops()?;
+        v.is_finite().then_some(v)
+    }
 }
 
 fn ascii(e: &exif::Exif, tag: Tag) -> Option<String> {
@@ -125,6 +132,22 @@ pub fn focus_distance(data: &[u8]) -> Option<f64> {
             .first()
             .filter(|r| r.denom != 0 && r.num != u32::MAX && r.num != 0)
             .map(|r| r.to_f64()),
+        _ => None,
+    }
+}
+
+/// The photographer's exposure compensation in EV (ExposureBiasValue),
+/// when the file records one.
+pub fn exposure_bias(data: &[u8]) -> Option<f64> {
+    let e = exif::Reader::new()
+        .read_from_container(&mut Cursor::new(data))
+        .ok()?;
+    match &e.get_field(Tag::ExposureBiasValue, In::PRIMARY)?.value {
+        Value::SRational(v) => v
+            .first()
+            .filter(|r| r.denom != 0)
+            .map(|r| r.to_f64())
+            .filter(|b| b.is_finite()),
         _ => None,
     }
 }
@@ -365,5 +388,44 @@ mod light_tests {
         assert!((iso - base - 1.0).abs() < 1e-9);
         assert!((base - shut - 1.0).abs() < 1e-5);
         assert_eq!(ExifInfo::default().captured_stops(), None);
+    }
+
+    #[test]
+    fn ev100_of_known_exposures() {
+        let e = |iso| ExifInfo {
+            exposure: Some("1/125".into()),
+            iso: Some(iso),
+            fnumber: Some(16.0),
+            ..Default::default()
+        };
+        assert!((e(100).ev100().unwrap() - 14.97).abs() < 0.01);
+        assert!((e(400).ev100().unwrap() - 12.97).abs() < 0.01);
+    }
+
+    #[test]
+    fn ev100_is_none_without_a_usable_aperture() {
+        let ok = ExifInfo {
+            exposure: Some("1/125".into()),
+            iso: Some(100),
+            fnumber: Some(16.0),
+            ..Default::default()
+        };
+        assert!(ok.ev100().is_some());
+        let f0 = ExifInfo {
+            fnumber: Some(0.0),
+            ..ok.clone()
+        };
+        let fnone = ExifInfo {
+            fnumber: None,
+            ..ok.clone()
+        };
+        let t0 = ExifInfo {
+            exposure: Some("0".into()),
+            ..ok.clone()
+        };
+        let isonone = ExifInfo { iso: None, ..ok };
+        for e in [f0, fnone, t0, isonone] {
+            assert_eq!(e.ev100(), None);
+        }
     }
 }

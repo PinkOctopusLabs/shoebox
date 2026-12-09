@@ -316,6 +316,9 @@ pub struct Dng {
     pub shot: Option<Shot>,
     /// The exposure time `shot` records, as a fraction (1/250 if None).
     pub exposure: Option<(u32, u32)>,
+    /// The exposure compensation `shot` records (ExposureBiasValue, an
+    /// SRational in EV), if any.
+    pub bias: Option<(i32, i32)>,
 }
 
 impl Dng {
@@ -348,6 +351,7 @@ impl Dng {
             preview: None,
             shot: None,
             exposure: None,
+            bias: None,
         }
     }
 
@@ -425,7 +429,7 @@ impl Dng {
             entries.push((0xC620, Val::Long(vec![cw, ch])));
         }
         if let Some(shot) = &self.shot {
-            let exif = exif_entries_at(&mut w, shot, self.exposure.unwrap_or((1, 250)));
+            let exif = exif_entries_at(&mut w, shot, self.exposure.unwrap_or((1, 250)), self.bias);
             entries.push((0x8769, Val::Long(vec![exif])));
         } else if let Some(iso) = self.iso {
             let exif = w.ifd(vec![(0x8827, Val::Short(vec![iso]))], 0);
@@ -519,11 +523,16 @@ pub struct Shot {
 }
 
 fn exif_entries(w: &mut TiffWriter, shot: &Shot) -> u32 {
-    exif_entries_at(w, shot, (1, 250))
+    exif_entries_at(w, shot, (1, 250), None)
 }
 
-fn exif_entries_at(w: &mut TiffWriter, shot: &Shot, exposure: (u32, u32)) -> u32 {
-    w.ifd(
+fn exif_entries_at(
+    w: &mut TiffWriter,
+    shot: &Shot,
+    exposure: (u32, u32),
+    bias: Option<(i32, i32)>,
+) -> u32 {
+    let mut entries = {
         vec![
             (0x9003, Val::Ascii(shot.datetime.into())),
             (0x9291, Val::Ascii(shot.subsec.into())),
@@ -534,9 +543,12 @@ fn exif_entries_at(w: &mut TiffWriter, shot: &Shot, exposure: (u32, u32)) -> u32
             (0x920A, Val::Rational(vec![(400, 10)])),
             (0xA431, Val::Ascii(shot.serial.into())),
             (0xA434, Val::Ascii("NIKKOR Z 40mm f/2".into())),
-        ],
-        0,
-    )
+        ]
+    };
+    if let Some(b) = bias {
+        entries.push((0x9204, Val::SRational(vec![b])));
+    }
+    w.ifd(entries, 0)
 }
 
 fn ifd0_camera(shot: &Shot, exif: u32) -> Vec<(u16, Val)> {
