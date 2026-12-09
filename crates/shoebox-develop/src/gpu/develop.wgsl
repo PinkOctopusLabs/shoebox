@@ -495,6 +495,17 @@ fn dcp_tone_at(v: f32) -> f32 {
     return tables[o] + (tables[o + 1u] - tables[o]) * f;
 }
 
+// Linear Rec.2020 → Oklab (lightness, a, b).
+fn rec2020_to_oklab(px: vec3<f32>) -> vec3<f32> {
+    let lms = mul3(p.lms0, p.lms1, p.lms2, px);
+    let l3 = vec3<f32>(cbrt(lms.x), cbrt(lms.y), cbrt(lms.z));
+    return vec3<f32>(
+        0.21045426 * l3.x + 0.7936178 * l3.y - 0.004072047 * l3.z,
+        1.9779985 * l3.x - 2.4285922 * l3.y + 0.4505937 * l3.z,
+        0.025904037 * l3.x + 0.78277177 * l3.y - 0.80867577 * l3.z,
+    );
+}
+
 // Oklab → linear Rec.2020.
 fn oklab_to_rec2020(l: f32, a: f32, b: f32) -> vec3<f32> {
     let m3 = vec3<f32>(
@@ -517,11 +528,10 @@ fn standard_window(h: f32, centre: f32, half: f32) -> f32 {
 }
 
 fn standard(px: vec3<f32>) -> vec3<f32> {
-    let lms = mul3(p.lms0, p.lms1, p.lms2, px);
-    let l3 = vec3<f32>(cbrt(lms.x), cbrt(lms.y), cbrt(lms.z));
-    let l = 0.21045426 * l3.x + 0.7936178 * l3.y - 0.004072047 * l3.z;
-    let a = 1.9779985 * l3.x - 2.4285922 * l3.y + 0.4505937 * l3.z;
-    let b = 0.025904037 * l3.x + 0.78277177 * l3.y - 0.80867577 * l3.z;
+    let lab_in = rec2020_to_oklab(px);
+    let l = lab_in.x;
+    let a = lab_in.y;
+    let b = lab_in.z;
     let c = length(vec2<f32>(a, b));
     if (c < 1e-7 || l <= 0.0) {
         return px;
@@ -627,11 +637,10 @@ fn rem360(h: f32) -> f32 {
 // The colour stage (see `cpu::look::look_point`); w: how much the Point
 // Color point shown applied.
 fn look(px: vec3<f32>) -> vec4<f32> {
-    let lms = mul3(p.lms0, p.lms1, p.lms2, px);
-    let l3 = vec3<f32>(cbrt(lms.x), cbrt(lms.y), cbrt(lms.z));
-    let lum0 = 0.21045426 * l3.x + 0.7936178 * l3.y - 0.004072047 * l3.z;
-    var a = 1.9779985 * l3.x - 2.4285922 * l3.y + 0.4505937 * l3.z;
-    let b = 0.025904037 * l3.x + 0.78277177 * l3.y - 0.80867577 * l3.z;
+    let lab_in = rec2020_to_oklab(px);
+    let lum0 = lab_in.x;
+    var a = lab_in.y;
+    let b = lab_in.z;
     let shade = clamp(1.0 - lum0 / 0.6, 0.0, 1.0);
     a += p.look.y * 0.04 * shade * shade * max(lum0, 0.0);
     var c = length(vec2<f32>(a, b));
@@ -679,12 +688,7 @@ fn look(px: vec3<f32>) -> vec4<f32> {
     let hr = radians(h);
     let la = c * cos(hr);
     let lb = c * sin(hr);
-    let m3 = vec3<f32>(
-        lum + 0.39633778 * la + 0.21580376 * lb,
-        lum - 0.105561346 * la - 0.06385417 * lb,
-        lum - 0.08948418 * la - 1.2914855 * lb,
-    );
-    var out = mul3(p.inv0, p.inv1, p.inv2, m3 * m3 * m3);
+    var out = oklab_to_rec2020(lum, la, lb);
     if (p.luma.w > 0.5) {
         let y = dot(p.luma.xyz, out);
         let r = c / max(lum, 1e-4);
@@ -729,11 +733,10 @@ fn low3(v: vec3<f32>) -> f32 {
 // Colour grading (see `cpu::look::grade` and `gamut_hold`), through
 // Oklab; w: the range shown's mask.
 fn grade(px: vec3<f32>) -> vec4<f32> {
-    let lms = mul3(p.lms0, p.lms1, p.lms2, px);
-    let l3 = vec3<f32>(cbrt(lms.x), cbrt(lms.y), cbrt(lms.z));
-    let l = 0.21045426 * l3.x + 0.7936178 * l3.y - 0.004072047 * l3.z;
-    var a = 1.9779985 * l3.x - 2.4285922 * l3.y + 0.4505937 * l3.z;
-    var b = 0.025904037 * l3.x + 0.78277177 * l3.y - 0.80867577 * l3.z;
+    let lab_in = rec2020_to_oklab(px);
+    let l = lab_in.x;
+    var a = lab_in.y;
+    var b = lab_in.z;
     let m = grade_masks(l);
     var shown = 1.0;
     if (p.grade.w > 0.5 && p.grade.w < 3.5) {
@@ -1069,11 +1072,10 @@ fn defringe(px: vec3<f32>, sx: f32, sy: f32) -> vec3<f32> {
     if (e <= 0.0) {
         return px;
     }
-    let lms = mul3(p.lms0, p.lms1, p.lms2, px);
-    let l3 = vec3<f32>(cbrt(lms.x), cbrt(lms.y), cbrt(lms.z));
-    let lum = 0.21045426 * l3.x + 0.7936178 * l3.y - 0.004072047 * l3.z;
-    let a = 1.9779985 * l3.x - 2.4285922 * l3.y + 0.4505937 * l3.z;
-    let b = 0.025904037 * l3.x + 0.78277177 * l3.y - 0.80867577 * l3.z;
+    let lab_in = rec2020_to_oklab(px);
+    let lum = lab_in.x;
+    let a = lab_in.y;
+    let b = lab_in.z;
     let h = rem360(degrees(atan2(b, a)));
     let w = p.fringe.y * window(h, 285.0, 345.0) + p.fringe.z * window(h, 105.0, 165.0);
     let k = max(1.0 - min(w, 1.0) * e, 0.0);
@@ -1082,12 +1084,7 @@ fn defringe(px: vec3<f32>, sx: f32, sy: f32) -> vec3<f32> {
     }
     let la = a * k;
     let lb = b * k;
-    let m3 = vec3<f32>(
-        lum + 0.39633778 * la + 0.21580376 * lb,
-        lum - 0.105561346 * la - 0.06385417 * lb,
-        lum - 0.08948418 * la - 1.2914855 * lb,
-    );
-    return mul3(p.inv0, p.inv1, p.inv2, m3 * m3 * m3);
+    return oklab_to_rec2020(lum, la, lb);
 }
 
 fn tone_at(ch: u32, v: f32) -> f32 {
@@ -1114,11 +1111,10 @@ fn gamut_margin(l: f32, c: f32, cs: vec2<f32>, upper: f32, m0: vec4<f32>, m1: ve
 // Soft chroma compression into a space at constant Oklab L and hue (see
 // `cpu::gamut::compress`): the colour, and (w) how far outside it was.
 fn gamut_compress(rec: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>) -> vec4<f32> {
-    let lms = mul3(p.lms0, p.lms1, p.lms2, rec);
-    let l3 = vec3<f32>(cbrt(lms.x), cbrt(lms.y), cbrt(lms.z));
-    let l = 0.21045426 * l3.x + 0.7936178 * l3.y - 0.004072047 * l3.z;
-    let a = 1.9779985 * l3.x - 2.4285922 * l3.y + 0.4505937 * l3.z;
-    let b = 0.025904037 * l3.x + 0.78277177 * l3.y - 0.80867577 * l3.z;
+    let lab_in = rec2020_to_oklab(rec);
+    let l = lab_in.x;
+    let a = lab_in.y;
+    let b = lab_in.z;
     let c = length(vec2<f32>(a, b));
     if (c < 1e-6 || l <= 0.0) {
         return vec4<f32>(rec, 0.0);
@@ -1220,7 +1216,9 @@ fn display(px: vec3<f32>) -> vec4<f32> {
         }
         rec = mul3(p.unproof0, p.unproof1, p.unproof2, clamp(q, vec3<f32>(0.0), vec3<f32>(1.0)));
     }
-    if (squeeze) {
+    // A soft proof already shows what the export space holds; squeezing it
+    // again into the target would take chroma the export keeps.
+    if (squeeze && p.proof0.w <= 0.5) {
         rec = gamut_compress(rec, p.target0, p.target1, p.target2).xyz;
     }
     let o = mul3(p.target0, p.target1, p.target2, rec);

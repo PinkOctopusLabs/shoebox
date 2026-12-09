@@ -210,3 +210,35 @@ fn proofing_flags_only_what_compression_moved() {
     assert!(oklch(green, &lms)[1] > 0.1);
     assert!(cpu::display_out(&d, green).1, "P3-only green: flagged");
 }
+
+/// A proof shows what the export holds: the colour an sRGB export makes of a
+/// saturated blue, seen on a P3 screen, not squeezed a second time.
+#[test]
+fn a_proof_shows_the_exports_colour() {
+    let lms = lms();
+    let scene = from_oklch([0.3, 0.2, 275.0], &lms);
+    let export = Display::new(&DisplayTransform::default(), Target::Srgb, true);
+    let mut proofed = Display::new(&DisplayTransform::default(), Target::DisplayP3, true);
+    proofed.proof = Some(Proof::new(Target::Srgb));
+    let (e, _) = cpu::display_out(&export, scene);
+    let (p, _) = cpu::display_out(&proofed, scene);
+    // The export's colour as P3 would show it.
+    let lin = e.map(cpu::srgb_eotf);
+    let to_p3 = colour::mul(
+        &Target::DisplayP3.from_rec2020(),
+        &colour::inv(&Target::Srgb.from_rec2020()).unwrap(),
+    );
+    let want = colour::mulv(&to_p3, lin.map(f64::from)).map(|v| cpu::srgb_oetf(v as f32));
+    for c in 0..3 {
+        assert!((p[c] - want[c]).abs() < 1e-4, "{p:?} vs {want:?}");
+    }
+    // It was moved (the gamut was left), so the test means something.
+    assert!(
+        gamut::compress(
+            mul3(&export.outset, cpu::shape(&export, scene)),
+            &export.to_target,
+            &lms
+        )
+        .1 > 1.0
+    );
+}

@@ -1800,8 +1800,8 @@ pub fn display_out(d: &Display, p: [f32; 3]) -> ([f32; 3], bool) {
         None => shaped,
     };
     let rec = mul3(&d.outset, shaped);
-    // Compressed into the proof space first (the warning is then: this
-    // colour was changed), clamped to it, then into the target.
+    // Compressed into the proof space (the warning is then: this colour
+    // was changed) and clamped to it; without a proof, into the target.
     let (rec, out) = match (&d.proof, d.gamut) {
         (Some(p), true) => {
             let (c, x) = gamut::compress(rec, &p.to, &d.lms);
@@ -1810,7 +1810,9 @@ pub fn display_out(d: &Display, p: [f32; 3]) -> ([f32; 3], bool) {
         (Some(p), false) => p.apply(rec, &d.to_target),
         (None, _) => (rec, false),
     };
-    let rec = if d.gamut {
+    // A soft proof already shows what the export space holds; squeezing it
+    // again into the target would take chroma the export keeps.
+    let rec = if d.gamut && d.proof.is_none() {
         gamut::compress(rec, &d.to_target, &d.lms).0
     } else {
         rec
