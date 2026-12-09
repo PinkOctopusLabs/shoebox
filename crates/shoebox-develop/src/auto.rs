@@ -303,11 +303,13 @@ pub fn measure(raw: &RawImage, src: &Demosaiced, shot: &Shot) -> Stats {
     } else {
         exposure_ev
     };
-    // Smart Lighting, from two signals: how much the highlight cap held
-    // exposure back (a backlit scene: bright sky, dark foreground), and
-    // the share of the frame shown dark. The second counts for less in a
-    // dim scene (night is meant to be dark) and with negative
-    // compensation (the photographer chose dark).
+    // Smart Lighting, from two signals: how far exposure ended below the
+    // target, `max(0, target − exposure)` after the soft cap and the lift
+    // cap (a backlit scene: bright sky, dark foreground; or an
+    // underexposed frame its highlights keep down), and the share of the
+    // frame shown dark. The second counts for less in a dim scene (night
+    // is meant to be dark) and with negative compensation (the
+    // photographer chose dark).
     let (mut dark_w, mut all_w) = (0.0f64, 0.0f64);
     let gain = 2f32.powf(exposure_ev);
     // The floor in scene units: raw white's luminance through the colour
@@ -327,7 +329,8 @@ pub fn measure(raw: &RawImage, src: &Demosaiced, shot: &Shot) -> Stats {
         0.0
     };
     // No highlights above the noise (a black frame) hold nothing back.
-    let hold_signal = if m99 > floor_scene { hold } else { 0.0 };
+    let held = (target_ev - exposure_ev).max(0.0);
+    let hold_signal = if m99 > floor_scene { held } else { 0.0 };
     let down = smoothstep(0.0, 1.5, -ec);
     let smart_lighting = SL_MAX
         * smoothstep(0.25, 1.25, hold_signal)

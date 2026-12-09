@@ -449,6 +449,46 @@ fn smart_lighting_from_the_hold_alone() {
     assert!(s.smart_lighting >= 0.75 * SL_MAX, "{s:?}");
 }
 
+/// Smart Lighting follows how far exposure really ended below the target
+/// (spec: `max(0, target − exposure)`), not only the soft cap's half of the
+/// excess: here the lift cap holds an underexposed frame at its highlights,
+/// twice what the soft cap alone would.
+#[test]
+fn smart_lighting_follows_the_real_hold_back() {
+    // An even grey two stops under (the key wants +2) with a 2% light at
+    // 26× grey (6.5× in the raw): the highlights allow only about +0.8.
+    let (room, light) = (paint(NEUTRAL, 0.25), paint(NEUTRAL, 26.0 * 0.25));
+    let cols = (0.02 * (W * H) as f32 / 20.0).round() as usize;
+    let s = auto(
+        &scene(W, H, |x, y| {
+            if (5..25).contains(&y) && (20..20 + cols).contains(&x) {
+                light
+            } else {
+                textured(room, 0.25, x, y)
+            }
+        }),
+        Shot {
+            ev100: Some(15.0),
+            compensation: 0.0,
+        },
+    );
+    let soft = 0.5 * (s.target_ev - s.highlights_ev);
+    let held = s.target_ev - s.exposure_ev;
+    // The lift cap holds it at the highlights: the soft cap's share is
+    // small, the real hold-back over a stop.
+    assert!(
+        s.exposure_ev > 0.0 && (s.exposure_ev - s.highlights_ev).abs() <= 1e-3,
+        "{s:?}"
+    );
+    assert!(
+        soft <= 0.75 && held >= 1.0,
+        "soft {soft} held {held}: {s:?}"
+    );
+    // Nothing is shown dark: only the hold-back can lift it.
+    assert!(s.dark_share < 0.2, "{s:?}");
+    assert!(s.smart_lighting >= 0.9 * SL_MAX, "{s:?}");
+}
+
 #[test]
 fn smart_lighting_ignores_a_black_frame() {
     let s = auto(
@@ -474,6 +514,25 @@ fn fog_goes_to_its_key() {
     assert!((s.exposure_ev - s.key_ev).abs() <= 0.3, "{s:?}");
     let out = settings(&Settings::default(), &s, Some(100), false, None);
     assert!(out.modules.dehaze.amount > 0.0, "{s:?}");
+}
+
+/// Clear skies get no Dehaze: half sky, mostly sky, all sky (where the
+/// haze measure is highest), and with a white cloud.
+#[test]
+fn clear_skies_get_no_dehaze() {
+    for (share, cloud) in [
+        (0.5, None),
+        (0.8, None),
+        (1.0, None),
+        (0.5, Some((0.02, 2f32.powf(2.8)))),
+    ] {
+        let s = auto(&sky_scene(share, 1.0, cloud), sky_shot());
+        let out = settings(&Settings::default(), &s, Some(100), false, None);
+        assert_eq!(
+            out.modules.dehaze.amount, 0.0,
+            "sky {share}, cloud {cloud:?}: {s:?}"
+        );
+    }
 }
 
 #[test]
