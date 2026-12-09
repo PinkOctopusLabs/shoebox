@@ -61,6 +61,87 @@ pub fn inside(rect: [f64; 4], w: f64, h: f64, degrees: f64) -> bool {
     })
 }
 
+/// The crop once the rotation goes from `from` to `to` degrees, on a
+/// `w`×`h` frame. A crop that was the largest that fitted `from` (no crop
+/// of the person's own, the full frame at 0°) becomes the largest for
+/// `to`. One the person drew is kept: it shrinks about its centre, keeping
+/// its shape, only as far as it must to stay inside the turned photo, and
+/// is left alone when it already is. `crop` is the crop when the step
+/// began, so a slider dragged back gives the crop back.
+pub fn rotated(crop: [f64; 4], from: f64, to: f64, w: f64, h: f64) -> [f64; 4] {
+    let largest = shoebox_develop::cpu::max_crop(w, h, from);
+    if crop.iter().zip(largest).all(|(a, b)| (a - b).abs() < 1e-4) {
+        return shoebox_develop::cpu::max_crop(w, h, to);
+    }
+    shrunk_inside(crop, w, h, to).unwrap_or_else(|| shoebox_develop::cpu::max_crop(w, h, to))
+}
+
+/// `rect` scaled about its centre by the most (at most 1) that keeps it
+/// inside the photo turned by `degrees`; None when its centre is outside.
+fn shrunk_inside(rect: [f64; 4], w: f64, h: f64, degrees: f64) -> Option<[f64; 4]> {
+    let a = degrees.to_radians();
+    let (sin, cos) = (a.sin(), a.cos());
+    // Into the photo's own axes, pixels from its centre (as `inside`).
+    let to_photo = |fx: f64, fy: f64| {
+        let (px, py) = ((fx - 0.5) * w, (fy - 0.5) * h);
+        (cos * px + sin * py, -sin * px + cos * py)
+    };
+    let (cx, cy) = ((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0);
+    let (uc, vc) = to_photo(cx, cy);
+    if uc.abs() > w / 2.0 || vc.abs() > h / 2.0 {
+        return None;
+    }
+    // Each corner at scale s is the centre plus s times its offset; each
+    // of its two coordinates must stay within the half size.
+    let mut s = 1.0f64;
+    for (fx, fy) in [
+        (rect[0], rect[1]),
+        (rect[2], rect[1]),
+        (rect[0], rect[3]),
+        (rect[2], rect[3]),
+    ] {
+        let (u, v) = to_photo(fx, fy);
+        for (c, d, half) in [(uc, u - uc, w / 2.0), (vc, v - vc, h / 2.0)] {
+            if d.abs() > 1e-12 {
+                s = s.min((half - c * d.signum()) / d.abs());
+            }
+        }
+    }
+    let s = s.clamp(0.0, 1.0);
+    if s * (rect[2] - rect[0]) < MIN || s * (rect[3] - rect[1]) < MIN {
+        return None;
+    }
+    Some([
+        cx + (rect[0] - cx) * s,
+        cy + (rect[1] - cy) * s,
+        cx + (rect[2] - cx) * s,
+        cy + (rect[3] - cy) * s,
+    ])
+}
+
+/// The rotation that makes a line drawn on the photo level or vertical,
+/// whichever it's nearer, from `rotate` degrees: `a` to `b` in screen
+/// points (y down) on a view of the turned photo, where the view's scale
+/// is the same both ways. None for a line too short to mean anything;
+/// held to the Angle slider's ±45°.
+pub fn straightened(rotate: f64, a: Pos2, b: Pos2) -> Option<f64> {
+    let (dx, dy) = (f64::from(b.x - a.x), f64::from(b.y - a.y));
+    if dx.hypot(dy) < 8.0 {
+        return None;
+    }
+    // Clockwise from level on screen, folded to (-45°, 45°]: a line nearer
+    // vertical leans by its angle from vertical.
+    let mut lean = dy.atan2(dx).to_degrees();
+    while lean > 45.0 {
+        lean -= 90.0;
+    }
+    while lean <= -45.0 {
+        lean += 90.0;
+    }
+    // Rotation is clockwise positive: turn back by the lean.
+    Some((rotate - lean).clamp(-45.0, 45.0))
+}
+
 /// The largest rectangle of `aspect` centred in `rect` (a new aspect
 /// chosen).
 pub fn fit_aspect(rect: [f64; 4], aspect: &str, w: f64, h: f64) -> [f64; 4] {
@@ -311,6 +392,67 @@ mod tests {
         let m = shoebox_develop::cpu::max_crop(600.0, 400.0, 5.0);
         assert!(inside(m, 600.0, 400.0, 5.0));
         assert!(!inside([m[0] - 0.02, m[1], m[2], m[3]], 600.0, 400.0, 5.0));
+    }
+
+    #[test]
+    fn rotating_keeps_a_drawn_crop() {
+        let (w, h) = (600.0, 400.0);
+        let max = shoebox_develop::cpu::max_crop;
+        let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        // No crop of the person's own: the largest for the new angle.
+        assert!(near(
+            rotated([0.0, 0.0, 1.0, 1.0], 0.0, 5.0, w, h),
+            max(w, h, 5.0)
+        ));
+        assert!(near(
+            rotated(max(w, h, 5.0), 5.0, -2.0, w, h),
+            max(w, h, -2.0)
+        ));
+        assert!(near(
+            rotated(max(w, h, 5.0), 5.0, 0.0, w, h),
+            [0.0, 0.0, 1.0, 1.0]
+        ));
+        // A small crop in the middle already clears the corners: unchanged.
+        let small = [0.3, 0.3, 0.6, 0.6];
+        assert!(near(rotated(small, 0.0, 5.0, w, h), small));
+        // A large square one shrinks about its centre, just inside.
+        let square = [0.2, 0.0, 0.8666, 1.0];
+        let r = rotated(square, 0.0, 4.0, w, h);
+        assert!(inside(r, w, h, 4.0), "{r:?}");
+        let grown = [r[0] - 0.001, r[1] - 0.001, r[2] + 0.001, r[3] + 0.001];
+        assert!(!inside(grown, w, h, 4.0), "as large as fits: {r:?}");
+        let centre = |r: [f64; 4]| ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        let (a, b) = (centre(r), centre(square));
+        assert!((a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9);
+        let shape = |r: [f64; 4]| (r[2] - r[0]) / (r[3] - r[1]);
+        assert!((shape(r) - shape(square)).abs() < 1e-9);
+        // Back to 0° from where the step began: the crop as it was.
+        assert!(near(rotated(square, 0.0, 0.0, w, h), square));
+        // Off in a corner with its centre outside the turned photo: the
+        // largest that fits instead.
+        let corner = [0.0, 0.0, 0.004, 0.004];
+        assert!(near(rotated(corner, 0.0, 30.0, w, h), max(w, h, 30.0)));
+    }
+
+    #[test]
+    fn straightening_lines() {
+        let p = |x: f32, y: f32| pos2(x, y);
+        // A horizon sloping down 3° to the right: turn 3° anticlockwise.
+        let t = 3f32.to_radians();
+        let b = p(100.0 * t.cos(), 100.0 * t.sin());
+        assert!((straightened(0.0, p(0.0, 0.0), b).unwrap() + 3.0).abs() < 1e-4);
+        // Drawn right to left: the same.
+        assert!((straightened(0.0, b, p(0.0, 0.0)).unwrap() + 3.0).abs() < 1e-4);
+        // On top of a rotation already there.
+        assert!((straightened(1.5, p(0.0, 0.0), b).unwrap() + 1.5).abs() < 1e-4);
+        // A wall leaning 2° clockwise of vertical (its top to the right).
+        let t = 2f32.to_radians();
+        let top = p(100.0 * t.sin(), -100.0 * t.cos());
+        assert!((straightened(0.0, p(0.0, 0.0), top).unwrap() + 2.0).abs() < 1e-4);
+        assert!((straightened(0.0, top, p(0.0, 0.0)).unwrap() + 2.0).abs() < 1e-4);
+        // Too short, and held to the slider's range.
+        assert_eq!(straightened(0.0, p(0.0, 0.0), p(3.0, 2.0)), None);
+        assert_eq!(straightened(40.0, p(0.0, 0.0), p(100.0, -20.0)), Some(45.0));
     }
 
     #[test]

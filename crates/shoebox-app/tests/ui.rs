@@ -5472,6 +5472,112 @@ fn develop_upright_levels_a_tilted_photo() {
     assert_eq!(doc.history().last().unwrap().label, "Upright: Level");
 }
 
+/// The straighten line: on a photo turned 3°, a crop drawn first, then a
+/// line dragged along a tilted grid line under Transform → Straighten,
+/// levels it as one step; the crop is kept (the same centre and shape,
+/// shrunk only to clear the corners), not replaced by the largest.
+#[test]
+fn develop_straighten_line_levels_and_keeps_the_crop() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("lib");
+    std::fs::create_dir_all(&root).unwrap();
+    let (w, h) = (900u32, 600u32);
+    let a = 3f64.to_radians();
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        let (cx, cy) = (f64::from(x) - 450.0, f64::from(y) - 300.0);
+        let (u, v) = (cx * a.cos() + cy * a.sin(), -cx * a.sin() + cy * a.cos());
+        let on = (u.rem_euclid(90.0) < 4.0 || v.rem_euclid(90.0) < 4.0)
+            && u.abs() < 380.0
+            && v.abs() < 250.0;
+        if on {
+            image::Rgb([30, 30, 35])
+        } else {
+            image::Rgb([200, 195, 185])
+        }
+    });
+    std::fs::write(
+        root.join("tilted.jpg"),
+        shoebox_fixtures::jpeg(&img, 92).unwrap(),
+    )
+    .unwrap();
+    let p = paths(t.path(), std::slice::from_ref(&root));
+    let mut h = harness(p, egui::vec2(1400.0, 2600.0));
+    settle(&mut h, Duration::from_secs(60));
+    h.get_by_label("tilted.jpg").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::D);
+    wait_for(&mut h, Duration::from_secs(30), "develop", |a| {
+        a.develop_ready()
+    });
+    h.run_steps(3);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let drag = |h: &mut Harness<'_, ShoeboxApp>, from: egui::Pos2, to: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(from));
+        h.event(button(from, true));
+        h.run_steps(1);
+        h.event(egui::Event::PointerMoved(from + (to - from) * 0.2));
+        h.run_steps(1);
+        h.event(egui::Event::PointerMoved(to));
+        h.run_steps(1);
+        h.event(button(to, false));
+        h.run_steps(3);
+    };
+
+    // A crop of the person's own: the left edge a fifth of the way in.
+    h.key_press(egui::Key::R);
+    h.run_steps(3);
+    let frame = h.state().develop_photo_rect().unwrap();
+    let from = egui::pos2(frame.left() + 2.0, frame.center().y);
+    drag(&mut h, from, from + egui::vec2(frame.width() / 5.0, 0.0));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let drawn = h.state().develop_doc().unwrap().settings().geometry.crop;
+    assert!(drawn[0] > 0.15, "{drawn:?}");
+
+    // Straighten: a line along the turned grid's middle row, which slopes
+    // down 3° to the right.
+    h.get_by_label("Transform").click();
+    h.run_steps(2);
+    h.get_by_label("Straighten").click();
+    h.run_steps(3);
+    snapshot(&mut h, "develop-straighten");
+    let frame = h.state().develop_photo_rect().unwrap();
+    let c = frame.center();
+    let half = frame.width() * 0.3;
+    let rise = half * (3f32).to_radians().tan();
+    drag(
+        &mut h,
+        c - egui::vec2(half, rise),
+        c + egui::vec2(half, rise),
+    );
+    let doc = h.state().develop_doc().unwrap();
+    let g = &doc.settings().geometry;
+    assert!((g.rotate + 3.0).abs() < 0.1, "{g:?}");
+    assert_eq!(doc.history().last().unwrap().label, "Straighten -3.0°");
+    // Kept: the same centre and shape, inside what was drawn.
+    let centre = |r: [f64; 4]| ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    let shape = |r: [f64; 4]| (r[2] - r[0]) / (r[3] - r[1]);
+    let (a, b) = (centre(g.crop), centre(drawn));
+    assert!(
+        (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+        "{g:?}"
+    );
+    assert!((shape(g.crop) - shape(drawn)).abs() < 1e-6, "{g:?}");
+    assert!(g.crop[0] >= drawn[0] && g.crop[2] <= drawn[2], "{g:?}");
+    let largest = shoebox_develop::cpu::max_crop(900.0, 600.0, g.rotate);
+    assert!(
+        (g.crop[0] - largest[0]).abs() > 0.01,
+        "not the largest: {g:?}"
+    );
+    // One line, then the tool is off.
+    assert!(!h.state().develop_straightening());
+}
+
 /// Guided upright: two guides drawn along a turned grid's verticals turn
 /// it level (a step each); an end dragged is one more step; removing a
 /// guide leaves too few, and the correction goes with it.

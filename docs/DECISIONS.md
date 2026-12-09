@@ -4778,3 +4778,29 @@ Every later import of that photo picks the same name and stopped there.
   again, and with the system Trash a trashed file would otherwise refuse
   the whole undo ("use Finder's Put Back").
 - The library had one such file; nothing else needed clearing.
+
+## Straightening keeps the crop (2026-11-28)
+Clicking Upright → Level changed the crop, and the Angle it set was in
+another section (Crop & rotate), so what happened was hard to follow. And
+every rotation (Level, the Angle slider, Guided) replaced the crop with the
+largest that fitted, losing a tighter framing or a chosen aspect.
+- **Transform holds the straightening:** Upright's buttons, Guided and
+  Straighten, then the Angle, then the perspective sliders. Its Reset puts
+  the Angle back to 0 too. **Crop & rotate is now Crop**: the quarter
+  turns, Flip and Crop…; its Reset keeps the Angle, with the largest crop
+  for it. The copy-settings part keeps its name and paths ("Crop &
+  rotate": quarter turns, flip, rotation, crop and aspect go together).
+- **The crop follows the rotation** (`crop::rotated`): a crop that was the
+  largest for the old angle (or the full frame at 0°) becomes the largest
+  for the new one; one the person drew is kept, scaled about its centre by
+  the most that keeps it inside the turned photo, unchanged when it already
+  is. It's measured from where the step began (`develop::rotate`), so a
+  slider dragged out and back gives the crop back. Every route turns
+  through it: the slider, Upright, Guided, Straighten and Transform's Reset.
+  **EDITING-SPEC changed** (Geometry and Upright's row said the largest
+  crop).
+- **Straighten** (Lightroom's Straighten tool): drag one line on the photo,
+  shown turned but uncropped so a horizon outside the crop can be reached;
+  it turns by the line's lean from level or vertical, whichever is nearer
+  (held to ±45°), as one step, "Straighten -3.0°", and the tool is off
+  again. Escape or Cancel leave it.

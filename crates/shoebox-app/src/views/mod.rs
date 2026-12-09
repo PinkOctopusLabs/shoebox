@@ -27,6 +27,7 @@ pub mod push;
 pub mod settings;
 pub mod smart;
 pub mod spots;
+pub mod straighten;
 pub mod survey;
 pub mod timeline;
 pub mod volume;

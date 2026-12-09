@@ -61,7 +61,7 @@ pub fn modules(app: &mut ShoeboxApp, ui: &mut egui::Ui, s: &Settings) {
     detail(app, ui, s);
     lens(app, ui, &s.modules.lens);
     defringe(app, ui, &s.modules.defringe);
-    transform(app, ui, &s.geometry.transform);
+    transform(app, ui, &s.geometry.transform, s.geometry.rotate);
     super::volume::section(app, ui, &s.geometry.volume);
     black_and_white(app, ui, &s.modules.black_and_white);
     calibration(app, ui, &s.modules.calibration);
@@ -247,9 +247,11 @@ fn defringe(app: &mut ShoeboxApp, ui: &mut egui::Ui, d: &Defringe) {
     }
 }
 
-/// Perspective (vertical, horizontal), aspect, scale and offsets.
-fn transform(app: &mut ShoeboxApp, ui: &mut egui::Ui, t: &Transform) {
-    let reset = section(ui, "Transform", *t != Transform::default(), false, |ui| {
+/// Straightening and perspective: Upright, the Angle and a straighten
+/// line; perspective (vertical, horizontal), aspect, scale and offsets.
+fn transform(app: &mut ShoeboxApp, ui: &mut egui::Ui, t: &Transform, rotate: f64) {
+    let changed = *t != Transform::default() || rotate != 0.0;
+    let reset = section(ui, "Transform", changed, false, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label("Upright");
             for m in shoebox_develop::upright::Mode::ALL {
@@ -283,10 +285,28 @@ fn transform(app: &mut ShoeboxApp, ui: &mut egui::Ui, t: &Transform) {
             {
                 super::guided::set_active(app, !on);
             }
+            let on = app.develop.straighten.active;
+            if ui
+                .add_enabled(
+                    !app.develop.read_only,
+                    egui::Button::selectable(on, "Straighten"),
+                )
+                .on_hover_text(
+                    "Drag a line on the photo along something that should be level \
+                     or vertical",
+                )
+                .clicked()
+            {
+                super::straighten::set_active(app, !on);
+            }
         });
         egui::Grid::new("transform-grid")
             .num_columns(2)
             .show(ui, |ui| {
+                // The Angle the buttons above set: dragged, or from a line.
+                if let Some(v) = slider(ui, "Angle", rotate, -45.0..=45.0, 0.0, 1) {
+                    super::develop::rotate(app, "rotate", format!("Rotate {v:+.1}°"), v, |_| {});
+                }
                 let rows: [TransformRow; 6] = [
                     ("Vertical", "tf-v", t.vertical, -100.0..=100.0, 0.0, |t| {
                         &mut t.vertical
@@ -337,15 +357,17 @@ fn transform(app: &mut ShoeboxApp, ui: &mut egui::Ui, t: &Transform) {
         }
     });
     if reset {
-        edit(app, "transform", "Reset transform".into(), |s| {
+        app.develop.last_step_done();
+        super::develop::rotate(app, "transform", "Reset transform".into(), 0.0, |s| {
             s.geometry.transform = Transform::default();
             s.geometry.guides.clear();
         });
+        app.develop.last_step_done();
     }
 }
 
-/// Auto-upright: the photo's lines decide its rotation (with the largest
-/// crop that stays inside) and perspective, as one step.
+/// Auto-upright: the photo's lines decide its rotation (the crop following
+/// as the Angle slider's does) and perspective, as one step.
 pub fn upright(app: &mut ShoeboxApp, mode: shoebox_develop::upright::Mode) {
     let o = super::develop::options(app);
     let st = &app.develop;
@@ -355,21 +377,12 @@ pub fn upright(app: &mut ShoeboxApp, mode: shoebox_develop::upright::Mode) {
     let s = doc.settings();
     let lines = shoebox_develop::upright::analyse(&ready.meta, &ready.src, s, o.orientation);
     let c = shoebox_develop::upright::solve(&lines, mode);
-    // Sized for the frame as the edit turns it, not the file's own.
-    let (w, h) = shoebox_develop::cpu::frame_size(
-        ready.src.rgb.width,
-        ready.src.rgb.height,
-        o.orientation,
-        &s.geometry,
-    );
-    let crop = shoebox_develop::cpu::max_crop(w as f64, h as f64, c.rotate);
     if app.develop.guided.active {
         super::guided::set_active(app, false);
     }
     app.develop.last_step_done();
-    edit(app, "upright", format!("Upright: {}", mode.label()), |s| {
-        s.geometry.rotate = c.rotate;
-        s.geometry.crop = crop;
+    let label = format!("Upright: {}", mode.label());
+    super::develop::rotate(app, "upright", label, c.rotate, |s| {
         // The photo's own lines decide now, not the guides.
         s.geometry.guides.clear();
         let t = &mut s.geometry.transform;
@@ -377,6 +390,7 @@ pub fn upright(app: &mut ShoeboxApp, mode: shoebox_develop::upright::Mode) {
         t.horizontal = c.horizontal;
         t.constrain = true;
     });
+    app.develop.last_step_done();
 }
 
 /// A transform slider: name, history key, value, range, default, field.

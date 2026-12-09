@@ -111,6 +111,11 @@ pub struct State {
     /// Guided upright: the photo shows without rotation or perspective,
     /// the guides over it.
     pub guided: super::guided::Tool,
+    /// Drawing a straighten line: the photo shows turned but uncropped.
+    pub straighten: super::straighten::Tool,
+    /// The step that's turning the photo (`rotate`): its key, the
+    /// history's length with it, and the crop and angle when it began.
+    rotating: Option<(&'static str, usize, [f64; 4], f64)>,
     /// The render's histogram (R, G, B, luma).
     pub histogram: Option<Box<[[u32; 256]; 4]>>,
     /// The snapshot being renamed, and its name so far.
@@ -242,6 +247,7 @@ impl State {
     /// not folded into the last.
     pub(super) fn last_step_done(&mut self) {
         self.last = None;
+        self.rotating = None;
     }
 }
 
@@ -1094,7 +1100,8 @@ fn render(app: &mut ShoeboxApp, ctx: &egui::Context, gpu: Option<&eframe::egui_w
     // The settings shown (while cropping, the whole rotated frame).
     // A preset being hovered shows instead of the edit.
     let mut settings = st.preview.clone().unwrap_or_else(|| doc.settings().clone());
-    if st.crop.is_some() {
+    // Cropping or straightening: the whole turned frame.
+    if st.crop.is_some() || st.straighten.active {
         settings.geometry.crop = [0.0, 0.0, 1.0, 1.0];
     }
     // While guiding, the upright frame as it is before rotation and
@@ -1215,6 +1222,7 @@ fn render(app: &mut ShoeboxApp, ctx: &egui::Context, gpu: Option<&eframe::egui_w
     if matches!(st.compare, Compare::Original | Compare::Split)
         && st.crop.is_none()
         && !st.guided.active
+        && !st.straighten.active
     {
         let s = original_settings(doc.settings());
         let frame = cpu::frame(&ready.meta, &ready.src, &s, &o);
@@ -1365,8 +1373,9 @@ pub fn show(app: &mut ShoeboxApp, ui: &mut egui::Ui, gpu: Option<&eframe::egui_w
     };
     let edited = current(&st.edited);
     let original = current(&st.original).filter(|o| edited.is_some_and(|e| e.1 == o.1));
-    // Cropping or guiding: the whole frame, and nothing else on the photo.
-    let framing = st.crop.is_some() || st.guided.active;
+    // Cropping, guiding or straightening: the whole frame, and nothing
+    // else on the photo.
+    let framing = st.crop.is_some() || st.guided.active || st.straighten.active;
     let compare = if framing { Compare::Edited } else { st.compare };
     let (tex, size) = match edited {
         Some((t, s)) => (Some(t), [s[0] as f32, s[1] as f32]),
@@ -1588,6 +1597,9 @@ pub fn show(app: &mut ShoeboxApp, ui: &mut egui::Ui, gpu: Option<&eframe::egui_w
     if app.develop.guided.active && edited.is_some() {
         super::guided::on_photo(app, ui, &resp, &painter, target);
     }
+    if app.develop.straighten.active && edited.is_some() {
+        super::straighten::on_photo(app, ui, &resp, &painter, target);
+    }
     // Cropping: the crop over the whole frame, its aspect and Done above.
     if let (Some(_), Some((_, s))) = (&app.develop.crop, edited) {
         let degrees = app
@@ -1651,6 +1663,12 @@ pub fn show(app: &mut ShoeboxApp, ui: &mut egui::Ui, gpu: Option<&eframe::egui_w
             egui::vec2(380.0, 26.0),
         );
         super::guided::bar(app, ui, bar);
+    } else if app.develop.straighten.active && edited.is_some() {
+        let bar = Rect::from_center_size(
+            rect.center_top() + egui::vec2(0.0, 18.0),
+            egui::vec2(160.0, 26.0),
+        );
+        super::straighten::bar(app, ui, bar);
     } else if edited.is_some() {
         // Edited / Original / Split, over the top of the photo.
         let bar = Rect::from_center_size(
@@ -1747,6 +1765,56 @@ pub fn toggle_reference(app: &mut ShoeboxApp) {
     app.develop.compare = Compare::Reference;
 }
 
+/// The frame's size as `g` turns it (the proxy's pixels).
+pub(super) fn frame_of(
+    app: &ShoeboxApp,
+    g: &shoebox_develop::edit::Geometry,
+) -> Option<(f64, f64)> {
+    let o = options(app);
+    let ready = app.develop.ready.as_ref()?;
+    let (w, h) = cpu::frame_size(ready.src.rgb.width, ready.src.rgb.height, o.orientation, g);
+    Some((w as f64, h as f64))
+}
+
+/// Turn the photo to `degrees`, the crop following (`crop::rotated`: one
+/// of the person's own is kept, shrunk only as far as it must be), and
+/// `more` for anything else the same step changes. Changes under the same
+/// `key` fold into one step, each measured from where the step began, so
+/// a slider dragged back gives the crop back.
+pub(super) fn rotate(
+    app: &mut ShoeboxApp,
+    key: &'static str,
+    label: String,
+    degrees: f64,
+    more: impl FnOnce(&mut Settings),
+) {
+    let Some(doc) = &app.develop.doc else { return };
+    let (g, n) = (doc.settings().geometry.clone(), doc.history().len());
+    let Some((w, h)) = frame_of(app, &g) else {
+        return;
+    };
+    let st = &mut app.develop;
+    let folding = st.last.is_some_and(|(k, at)| k == key && at == n);
+    let (crop, from) = match st.rotating {
+        Some((k, at, crop, from)) if folding && k == key && at == n => (crop, from),
+        _ => (g.crop, g.rotate),
+    };
+    let fitted = super::crop::rotated(crop, from, degrees, w, h);
+    edit(app, key, label, |s| {
+        s.geometry.rotate = degrees;
+        s.geometry.crop = fitted;
+        more(s);
+    });
+    let st = &mut app.develop;
+    st.rotating = st
+        .doc
+        .as_ref()
+        .map(|d| (key, d.history().len(), crop, from));
+    if let Some(c) = &mut st.crop {
+        c.rect = fitted;
+    }
+}
+
 /// A quarter turn (⌘] clockwise, ⌘[ anticlockwise).
 pub fn turn(app: &mut ShoeboxApp, clockwise: bool) {
     let label = if clockwise {
@@ -1826,6 +1894,7 @@ pub fn start_crop(app: &mut ShoeboxApp) {
         super::guided::set_active(app, false);
     }
     let st = &mut app.develop;
+    st.straighten = Default::default();
     if let Some(doc) = &st.doc {
         let g = &doc.settings().geometry;
         st.crop = Some(super::crop::CropEdit::new(g.crop, &g.aspect));
@@ -2265,8 +2334,6 @@ pub fn controls(app: &mut ShoeboxApp, ui: &mut egui::Ui) {
     let read_only = st.read_only;
     let meta = ready.meta.clone();
     let display_referred = ready.src.referred == cpu::Referred::Display;
-    let src_size = (ready.src.rgb.width, ready.src.rgb.height);
-    let orientation = options(app).orientation;
     if read_only {
         offer_import(app, ui);
     }
@@ -2502,18 +2569,20 @@ pub fn controls(app: &mut ShoeboxApp, ui: &mut egui::Ui) {
 
                 super::look::modules(app, ui, &s);
 
-                // Geometry: crop, and rotation (with the largest crop that
-                // stays inside).
+                // Framing: quarter turns, flip and the crop. Straightening
+                // (the Angle) is in Transform, with Upright.
                 let g = &s.geometry;
-                // Volume deformation has a section (and a Reset) of its own.
-                let framed = shoebox_develop::edit::Geometry {
-                    volume: g.volume.clone(),
-                    ..defaults.geometry.clone()
-                };
+                let cropped = g.quarter != 0
+                    || g.flip
+                    || g.aspect != defaults.geometry.aspect
+                    || frame_of(app, g).is_some_and(|(w, h)| {
+                        let largest = cpu::max_crop(w, h, g.rotate);
+                        g.crop.iter().zip(largest).any(|(a, b)| (a - b).abs() > 1e-4)
+                    });
                 let reset = super::look::section(
                     ui,
-                    "Crop & rotate",
-                    *g != framed,
+                    "Crop",
+                    cropped,
                     true,
                     |ui| {
                         ui.horizontal(|ui| {
@@ -2539,20 +2608,6 @@ pub fn controls(app: &mut ShoeboxApp, ui: &mut egui::Ui) {
                                 edit(app, "flip", "Flip".into(), |s| s.geometry.mirror());
                             }
                         });
-                        egui::Grid::new("geo-grid").num_columns(2).show(ui, |ui| {
-                            if let Some(v) = slider(ui, "Angle", g.rotate, -45.0..=45.0, 0.0, 1) {
-                                let (w, h) =
-                                    cpu::frame_size(src_size.0, src_size.1, orientation, g);
-                                let crop = cpu::max_crop(w as f64, h as f64, v);
-                                edit(app, "rotate", format!("Rotate {v:+.1}°"), |s| {
-                                    s.geometry.rotate = v;
-                                    s.geometry.crop = crop;
-                                });
-                                if let Some(c) = &mut app.develop.crop {
-                                    c.rect = crop;
-                                }
-                            }
-                        });
                         let cropping = app.develop.crop.is_some();
                         if ui
                             .button(if cropping { "Done cropping" } else { "Crop…" })
@@ -2568,12 +2623,18 @@ pub fn controls(app: &mut ShoeboxApp, ui: &mut egui::Ui) {
                     },
                 );
                 if reset {
-                    edit(app, "rotate", "Reset rotation".into(), |s| {
-                        s.geometry = shoebox_develop::edit::Geometry {
-                            volume: std::mem::take(&mut s.geometry.volume),
-                            ..Default::default()
-                        }
-                    });
+                    // The straightening stays, with the largest crop for it.
+                    let mut g = s.geometry.clone();
+                    g.quarter = 0;
+                    g.flip = false;
+                    g.aspect = defaults.geometry.aspect.clone();
+                    if let Some((w, h)) = frame_of(app, &g) {
+                        g.crop = cpu::max_crop(w, h, g.rotate);
+                        app.develop.last_step_done();
+                        edit(app, "crop-reset", "Reset crop".into(), |s| {
+                            s.geometry = g;
+                        });
+                    }
                 }
 
                 super::local::section(app, ui, &s);

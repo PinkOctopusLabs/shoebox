@@ -56,7 +56,7 @@ Shoebox gains a Develop view that turns Nikon NEF files into finished images goo
 | Pipeline and cache | `crates/pipeline`, `crates/gpu` | wgpu kernels checked against a CPU pipeline to within 1/255; re-runs only the stages a slider affects; draft renders while dragging |
 | Tone, dehaze, clarity | `crates/develop`, `crates/pipeline` | Guided filter on log-luminance for highlights and shadows; dark-channel dehaze with guided refinement; monotone tone curves |
 | Masks and local adjustments | search `mask` in `develop` and `pipeline` | Brush, linear, radial, luminance and colour range; add, subtract, intersect; 15 adjustments per mask; radii relative to image size |
-| Geometry and Upright | `crates/geom` | Auto, Level, Vertical, Full and Guided Upright; straightening that keeps the largest crop inside the frame |
+| Geometry and Upright | `crates/geom` | Auto, Level, Vertical, Full and Guided Upright, a straighten line; straightening that keeps the person's crop, shrunk only to stay inside the frame (the largest crop when there's none) |
 | Previews | `crates/preview` | Embedded JPEG shown in about 0.1 s; next and previous photos prepared in the background |
 | History | `crates/catalog` | Append-only operation log; one slider drag is one undo step |
 | XMP | `crates/meta` | Sidecar read/write, plus reading Lightroom `crs:` develop settings from old edits |
@@ -391,6 +391,7 @@ Lens corrections come from the Lensfun database through a pure-Rust crate. All g
 
 - **Model:** a 3 × 3 homography from rotation, vertical and horizontal keystone, and a scale that keeps the frame filled. Plus a crop rectangle and aspect lock.
 - **Auto-upright (ViewPoint replacement):** detect line segments with LSD on the proxy's luminance and classify them as near-vertical or near-horizontal. Then solve for the homography that makes them vertical or horizontal. "Guided" mode lets the user draw 2–4 lines that must become straight.
+- **Straightening and the crop:** Upright, the Angle and a straighten line (one line dragged along something that should be level or vertical) sit together in Transform; Crop holds the quarter turns, flip and the crop itself. Turning the photo keeps a crop the person drew, shrunk about its centre only as far as the turned frame needs; with no crop of their own, the largest that fits. As built (2026-11-28, DECISIONS "Straightening keeps the crop").
 - **Volume deformation** (ViewPoint's wide-angle face stretch fix) is a Phase 4 nice-to-have.
   As built (2026-10-22, DECISIONS "Volume deformation"): Cylindrical (horizontal or vertical) or Spherical towards cylindrical or stereographic by Amount, from the EXIF focal length and crop factor; Fix faces makes faces Vision found round where they are (a stereographic patch per face, feathered; Shih et al. 2019 simplified), their boxes kept in the edit. Folded into the lens grid after lens corrections and before the perspective, so it adds no resample; the lens grid's fill zoom keeps the frame filled.
 - **Resampling:** bilinear for the proxy; Catmull–Rom for 100% zoom and export, each channel held within its four nearest texels so hard edges don't ring (darktable's default warp interpolator; 16 taps against Lanczos-3's 36, DECISIONS "Lens corrections and Auto, after darktable", 2026-11-07). Distortion, homography and crop compose into one per-pixel lookup.

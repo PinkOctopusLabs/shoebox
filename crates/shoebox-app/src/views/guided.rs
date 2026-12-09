@@ -12,7 +12,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke, vec2};
 use shoebox_develop::cpu;
 use shoebox_develop::upright::{self, Correction, Lines, Segment};
 
-use super::develop::{chip, edit, options};
+use super::develop::{chip, edit, options, rotate};
 use crate::app::ShoeboxApp;
 
 /// A guide's ends, as fractions of the upright frame.
@@ -40,6 +40,7 @@ pub fn set_active(app: &mut ShoeboxApp, on: bool) {
         super::develop::finish_crop(app, true);
         super::spots::set_active(app, false);
         let st = &mut app.develop;
+        st.straighten = Default::default();
         st.local.selected = None;
         st.local.placing = false;
         st.points.picking = false;
@@ -80,9 +81,9 @@ fn lines(guides: &[Guide], (w, h): (f64, f64)) -> Lines {
     }
 }
 
-/// Change the guides, and with them the rotation (with the largest crop
-/// that fits, as the Angle slider does) and perspective, as one step;
-/// changes under the same `key` fold into it until `last_step_done`.
+/// Change the guides, and with them the rotation (the crop following as
+/// the Angle slider's does) and perspective, as one step; changes under
+/// the same `key` fold into it until `last_step_done`.
 fn change(app: &mut ShoeboxApp, key: &'static str, label: &str, f: impl FnOnce(&mut Vec<Guide>)) {
     let (Some(size), Some(doc)) = (frame_size(app), &app.develop.doc) else {
         return;
@@ -94,18 +95,16 @@ fn change(app: &mut ShoeboxApp, key: &'static str, label: &str, f: impl FnOnce(&
     // one there was, else the photo stays as it is.
     let c = upright::solve_guided(&lines(&guides, size))
         .or_else(|| before.map(|_| Correction::default()));
-    let crop = c.map(|c| cpu::max_crop(size.0, size.1, c.rotate));
-    edit(app, key, label.into(), |s| {
-        let g = &mut s.geometry;
-        g.guides = guides;
-        if let (Some(c), Some(crop)) = (c, crop) {
-            g.rotate = c.rotate;
-            g.crop = crop;
+    match c {
+        Some(c) => rotate(app, key, label.into(), c.rotate, |s| {
+            let g = &mut s.geometry;
+            g.guides = guides;
             g.transform.vertical = c.vertical;
             g.transform.horizontal = c.horizontal;
             g.transform.constrain = true;
-        }
-    });
+        }),
+        None => edit(app, key, label.into(), |s| s.geometry.guides = guides),
+    }
 }
 
 /// Remove guide `i` (Backspace, or Remove guide).

@@ -1169,6 +1169,11 @@ impl ShoeboxApp {
         (self.develop.guided.active, self.develop.guided.selected)
     }
 
+    /// Develop's straighten line is on (tests).
+    pub fn develop_straightening(&self) -> bool {
+        self.develop.straighten.active
+    }
+
     /// Where Develop drew the photo last frame (tests).
     pub fn develop_photo_rect(&self) -> Option<egui::Rect> {
         self.develop.photo_rect
@@ -4515,6 +4520,7 @@ impl ShoeboxApp {
             if (pressed(egui::Key::Z) || pressed(egui::Key::Space))
                 && self.develop.crop.is_none()
                 && !self.develop.guided.active
+                && !self.develop.straighten.active
             {
                 // Fit ↔ 100%, about the centre.
                 self.develop.zoom = match self.develop.zoom {
@@ -4545,6 +4551,10 @@ impl ShoeboxApp {
                     || (pressed(egui::Key::Escape) && !ctx.any_popup_open())
                 {
                     views::guided::set_active(self, false);
+                }
+            } else if self.develop.straighten.active {
+                if pressed(egui::Key::Escape) && !ctx.any_popup_open() {
+                    views::straighten::set_active(self, false);
                 }
             } else if pressed(egui::Key::Escape)
                 && self.develop.local.placing
