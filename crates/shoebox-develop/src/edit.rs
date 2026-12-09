@@ -263,7 +263,10 @@ impl Default for DisplayTransform {
 }
 
 /// Lens corrections (module 1): distortion and vignetting from the camera's
-/// own data or Lensfun, chromatic aberration from Lensfun.
+/// own data or Lensfun (Lensfun's distortion first for the lenses it fits
+/// better, `lens`), chromatic aberration from Lensfun. On by default, so a
+/// raw opens framed as its camera's JPEG is (only raws have a lens to
+/// correct).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LensCorrection {
@@ -281,7 +284,7 @@ pub struct LensCorrection {
 impl Default for LensCorrection {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             distortion: 100.0,
             vignetting: 100.0,
             chromatic: true,
@@ -1269,9 +1272,12 @@ impl Settings {
 /// The hash behind [`EditDoc::render_hash`]: the process version, the
 /// output gamut step's version (every edit: it changes every raw render,
 /// whatever the profile), Standard's own version while the profile is
-/// Standard, and the rendered settings. The settings can't tell a raw from
-/// a finished image, so a JPEG edit's hash carries both versions too: a
-/// bump marks its exports stale, though they render the same.
+/// Standard, lens corrections' version while they're on, and the rendered
+/// settings. The settings leave the defaults out, so a default's meaning
+/// changing doesn't change them: the versions carry it. The settings can't
+/// tell a raw from a finished image, so a JPEG edit's hash carries the
+/// versions too: a bump marks its exports stale, though they render the
+/// same.
 fn hash_of(process_version: u32, s: &Settings) -> String {
     let mut v = serde_json::json!({
         "process_version": process_version,
@@ -1280,6 +1286,9 @@ fn hash_of(process_version: u32, s: &Settings) -> String {
     });
     if s.modules.input_colour.profile == Profile::Standard {
         v["standard"] = serde_json::json!(crate::standard::STANDARD_VERSION);
+    }
+    if s.modules.lens.enabled {
+        v["lens"] = serde_json::json!(crate::lens::VERSION);
     }
     // serde_json's maps are ordered (BTreeMap), so this is canonical.
     let bytes = serde_json::to_vec(&v).unwrap_or_default();

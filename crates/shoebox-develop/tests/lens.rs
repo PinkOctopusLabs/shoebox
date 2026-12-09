@@ -50,7 +50,155 @@ fn lensfun_knows_the_z_f_and_its_lenses() {
         corner > 1.8 && (centre - 1.0).abs() < 0.02,
         "{corner} {centre}"
     );
-    assert!(lens::grid(&shot, &LensCorrection::default(), 6048, 4032).is_none());
+    // On by default; off, nothing to correct.
+    assert!(lens::grid(&shot, &LensCorrection::default(), 6048, 4032).is_some());
+    let off = LensCorrection {
+        enabled: false,
+        ..LensCorrection::default()
+    };
+    assert!(lens::grid(&shot, &off, 6048, 4032).is_none());
+}
+
+/// Lensfun's corrections undo the lens rather than add to it (the crate's
+/// `reverse = true` simulates a lens, as upstream's does). Lensfun's own
+/// simulation takes the raw point the grid reads back to the point shown,
+/// and its red-against-green shift there is the opposite of the grid's;
+/// and the NIKKOR Z 24-70mm f/2.8 S's pincushion at 70 mm has the frame
+/// zoom in, as the camera's JPEG is, where its barrel at 24 mm doesn't.
+#[test]
+fn lensfun_corrects_the_lens_it_knows() {
+    let shot = |focal| Shot {
+        focal,
+        ..zf("NIKKOR Z 24-70mm f/2.8 S", LensData::default())
+    };
+    let (w, h) = (6048usize, 4032usize);
+    let tele = lens::grid(&shot(70.0), &on(), w, h).unwrap();
+    assert!(tele.source.starts_with("Lensfun"), "{}", tele.source);
+    assert!(tele.zoom > 1.02, "{}", tele.zoom);
+    let wide = lens::grid(&shot(24.0), &on(), w, h).unwrap();
+    assert!(wide.zoom <= 1.0, "{}", wide.zoom);
+
+    let db = lens::lensfun().unwrap();
+    let l = lens::find(db, &shot(70.0), None).unwrap();
+    let mut sim = lensfun::Modifier::new(l, 70.0, 1.0, w as u32, h as u32, true);
+    assert!(sim.enable_distortion_correction(l) && sim.enable_tca_correction(l));
+    let (cols, rows) = (tele.cols - 1, tele.rows - 1);
+    for (gx, gy) in [
+        (0, 0),
+        (cols, 0),
+        (0, rows),
+        (cols, rows),
+        (cols / 2, 0),
+        (0, rows / 2),
+    ] {
+        let n = tele.at(gx as f32, gy as f32);
+        let p = [
+            gx as f32 / cols as f32 * (w - 1) as f32,
+            gy as f32 / rows as f32 * (h - 1) as f32,
+        ];
+        let q = [p[0] + n[2] * w as f32, p[1] + n[3] * h as f32];
+        let mut back = [0f32; 2];
+        sim.apply_geometry_distortion(q[0], q[1], 1, 1, &mut back);
+        assert!(
+            (back[0] - p[0]).hypot(back[1] - p[1]) < 0.5,
+            "node {gx},{gy}: shown at {p:?}, read from {q:?}, which Lensfun puts at {back:?}"
+        );
+        // Red against green: the grid's shift undoes Lensfun's.
+        let grid_red = [(n[0] - n[2]) * w as f32, (n[1] - n[3]) * h as f32];
+        let mut c = [0f32; 6];
+        sim.apply_subpixel_distortion(q[0], q[1], 1, 1, &mut c);
+        let lens_red = [c[0] - c[2], c[1] - c[3]];
+        let size = grid_red[0].hypot(grid_red[1]);
+        assert!(size > 0.3, "node {gx},{gy}: red shift {grid_red:?}");
+        assert!(
+            (grid_red[0] + lens_red[0]).hypot(grid_red[1] + lens_red[1]) < 0.25 * size,
+            "node {gx},{gy}: the grid shifts red {grid_red:?}, Lensfun's lens {lens_red:?}"
+        );
+    }
+}
+
+/// For the 24-70mm, Lensfun's distortion comes before the camera's: the
+/// NEF's own coefficients miss the camera's JPEG, most at the wide end
+/// (DECISIONS "Lens corrections: Lensfun the right way round"). The
+/// camera's vignetting still comes first.
+#[test]
+fn lensfun_distortion_before_the_cameras() {
+    let data = LensData {
+        distortion: Some([0.023, -0.026, 0.049]),
+        vignette: Some([0.5, 0.0, 0.0]),
+    };
+    let shot = Shot {
+        focal: 70.0,
+        ..zf("NIKKOR Z 24-70mm f/2.8 S", data)
+    };
+    let alone = Shot {
+        camera_data: LensData::default(),
+        ..shot.clone()
+    };
+    let (w, h) = (6048usize, 4032usize);
+    let both = lens::grid(&shot, &on(), w, h).unwrap();
+    let lensfun = lens::grid(&alone, &on(), w, h).unwrap();
+    assert_eq!(both.source, "camera + Lensfun: Nikkor Z 24-70mm f/2.8 S");
+    assert!(
+        (both.zoom - lensfun.zoom).abs() < 1e-6,
+        "{} {}",
+        both.zoom,
+        lensfun.zoom
+    );
+    let (cx, cy) = ((w - 1) as f32 / 2.0, (h - 1) as f32 / 2.0);
+    let (cols, rows) = (both.cols - 1, both.rows - 1);
+    for (gx, gy) in [(0, 0), (cols, rows), (cols / 2, 0), (cols / 3, rows / 4)] {
+        let (a, b) = (
+            both.at(gx as f32, gy as f32),
+            lensfun.at(gx as f32, gy as f32),
+        );
+        assert!(
+            (0..6).all(|k| (a[k] - b[k]).abs() < 1e-6),
+            "node {gx},{gy}: {a:?} against Lensfun's {b:?}"
+        );
+        // The camera's gain, 1 + 0.5·r², where the light fell.
+        let p = [
+            gx as f32 / cols as f32 * (w - 1) as f32 + a[2] * w as f32,
+            gy as f32 / rows as f32 * (h - 1) as f32 + a[3] * h as f32,
+        ];
+        let r2 = ((p[0] - cx).hypot(p[1] - cy) / cx.hypot(cy)).powi(2);
+        assert!(
+            (a[6] - (1.0 + 0.5 * r2)).abs() < 1e-3,
+            "node {gx},{gy}: gain {}",
+            a[6]
+        );
+    }
+}
+
+/// For other lenses the camera's own distortion comes first, even where
+/// Lensfun knows the lens: it fits the camera's JPEG of the 85mm f/1.8 S
+/// where Lensfun's doesn't, and of the 40mm f/2 as well.
+#[test]
+fn the_cameras_distortion_comes_first_elsewhere() {
+    for name in ["NIKKOR Z 40mm f/2", "NIKKOR Z 85mm f/1.8 S"] {
+        let data = LensData {
+            distortion: Some([-0.2, 0.0, 0.0]),
+            vignette: None,
+        };
+        let shot = Shot {
+            focal: if name.contains("85") { 85.0 } else { 40.0 },
+            ..zf(name, data)
+        };
+        let alone = Shot {
+            camera_data: LensData::default(),
+            ..shot.clone()
+        };
+        let with = lens::grid(&shot, &on(), 6048, 4032).unwrap();
+        let without = lens::grid(&alone, &on(), 6048, 4032).unwrap();
+        let (a, b) = (with.at(0.0, 0.0), without.at(0.0, 0.0));
+        assert!((a[2] - b[2]).abs() > 0.01, "{name}: {a:?} {b:?}");
+        assert!(
+            with.source.starts_with("camera + Lensfun"),
+            "{name}: {}",
+            with.source
+        );
+        assert!(with.chromatic, "{name}: Lensfun's fringes still");
+    }
 }
 
 #[test]
@@ -182,27 +330,6 @@ fn barrel_lines_come_out_straight() {
         .collect();
     let spread = cols.iter().max().unwrap() - cols.iter().min().unwrap();
     assert!(spread >= 3, "the raw bows: {cols:?}");
-}
-
-/// The camera's own distortion comes first, even where Lensfun knows the
-/// lens (it matches the camera's JPEG; DECISIONS, 2026-10-21).
-#[test]
-fn the_cameras_distortion_comes_first() {
-    let data = LensData {
-        distortion: Some([-0.2, 0.0, 0.0]),
-        vignette: None,
-    };
-    let with = lens::grid(&zf("NIKKOR Z 40mm f/2", data), &on(), 6048, 4032).unwrap();
-    let without = lens::grid(
-        &zf("NIKKOR Z 40mm f/2", LensData::default()),
-        &on(),
-        6048,
-        4032,
-    )
-    .unwrap();
-    let (a, b) = (with.at(0.0, 0.0), without.at(0.0, 0.0));
-    assert!((a[2] - b[2]).abs() > 0.01, "{a:?} {b:?}");
-    assert!(with.source.contains("camera") && with.chromatic);
 }
 
 #[test]

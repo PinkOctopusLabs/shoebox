@@ -4,9 +4,12 @@
 //!
 //! - **Where the numbers come from.** A Nikon Z body writes its lens's
 //!   distortion and vignetting into the NEF (`shoebox_decode::nef::LensData`);
-//!   those come first. Lensfun (the `lensfun` crate and its bundled database,
-//!   LGPL-3.0 / CC-BY-SA 3.0) fills in the rest: chromatic aberration, and
-//!   distortion and vignetting for lenses the camera says nothing about.
+//!   those come first, except the distortion of the lenses in
+//!   `LENSFUN_DISTORTION`, which the camera's numbers miss. Lensfun (the
+//!   `lensfun` crate and its bundled database, LGPL-3.0 / CC-BY-SA 3.0)
+//!   fills in the rest: chromatic aberration, and distortion and vignetting
+//!   for lenses the camera says nothing about. DECISIONS "Lens corrections:
+//!   Lensfun the right way round".
 //! - **How they're applied.** On a grid over the frame ([`Grid`]): at each
 //!   node, where red, green and blue come from in the raw (as fractions of
 //!   the frame) and the vignetting gain. The live pass interpolates the grid
@@ -37,6 +40,12 @@ pub struct Shot {
     pub distance: f32,
     pub camera_data: shoebox_decode::nef::LensData,
 }
+
+/// Lens corrections' version, in every edit's render hash while they're on
+/// (`edit::hash_of`). Bump it when what they do to a photo changes.
+/// 1 (2026-12-09): on by default, Lensfun the right way round, its
+/// distortion before the camera's for `LENSFUN_DISTORTION`'s lenses.
+pub const VERSION: u32 = 1;
 
 /// Floats per grid node: red, green, blue source offsets (x, y as fractions
 /// of the frame) and the vignetting gain.
@@ -251,12 +260,11 @@ impl Model {
             let r2 = ((gx - cx).hypot(gy - cy) / half_diag).powi(2);
             1.0 + r2 * (v[0] as f32 + r2 * (v[1] as f32 + r2 * v[2] as f32))
         } else if let Some((m, _, _, true)) = &self.modifier {
-            // With `reverse` set, Lensfun's colour pass *simulates* the
-            // falloff (the opposite of its geometry passes): the
-            // correction is its reciprocal.
+            // Correcting (`reverse` unset), the colour pass multiplies by
+            // the correction gain itself.
             let mut p = [1.0f32];
             m.apply_color_modification_f32(&mut p, gx, gy, 1, 1, 1);
-            1.0 / p[0].max(1e-3)
+            p[0]
         } else {
             1.0
         };
@@ -283,6 +291,15 @@ impl Model {
     }
 }
 
+/// The lenses (Lensfun's model names) whose distortion comes from Lensfun even
+/// when the camera writes its own: against the camera's JPEGs, the camera's
+/// coefficients miss them (at the 24-70mm's wide end, by more than no
+/// correction) and Lensfun's fit at every focal length measured. Elsewhere
+/// the camera's come first: they fit the 85mm f/1.8 S, where Lensfun's
+/// don't, and the 40mm f/2 as well as Lensfun's do (DECISIONS "Lens
+/// corrections: Lensfun the right way round").
+const LENSFUN_DISTORTION: &[&str] = &["Nikkor Z 24-70mm f/2.8 S"];
+
 fn model(shot: &Shot, lc: &LensCorrection, width: usize, height: usize) -> Option<Model> {
     if !lc.enabled {
         return None;
@@ -294,7 +311,11 @@ fn model(shot: &Shot, lc: &LensCorrection, width: usize, height: usize) -> Optio
         let crop = db
             .and_then(|db| camera(db, shot))
             .map_or(1.0, |c| c.crop_factor);
-        let mut m = lensfun::Modifier::new(l, shot.focal, crop, width as u32, height as u32, true);
+        // `reverse` unset: correct the lens. Set, every pass (geometry,
+        // TCA and vignetting alike) simulates it, as upstream's does,
+        // whatever the crate's docs say (DECISIONS "Lens corrections:
+        // Lensfun the right way round").
+        let mut m = lensfun::Modifier::new(l, shot.focal, crop, width as u32, height as u32, false);
         let (d, t, v) = (
             m.enable_distortion_correction(l),
             lc.chromatic && m.enable_tca_correction(l),
@@ -312,7 +333,11 @@ fn model(shot: &Shot, lc: &LensCorrection, width: usize, height: usize) -> Optio
         (m, d, t, v)
     });
     let cam = &shot.camera_data;
-    let by_camera = (cam.distortion, cam.vignette);
+    // The camera's own distortion first, but Lensfun's for the lenses it
+    // has been measured to fit better; the camera's vignetting first always.
+    let lensfun_distortion = lens.is_some_and(|l| LENSFUN_DISTORTION.contains(&l.model.as_str()))
+        && modifier.as_ref().is_some_and(|m| m.1);
+    let by_camera = (cam.distortion.filter(|_| !lensfun_distortion), cam.vignette);
     let distortion = by_camera.0.is_some() || modifier.as_ref().is_some_and(|m| m.1);
     let chromatic = modifier.as_ref().is_some_and(|m| m.2);
     let vignetting = by_camera.1.is_some() || modifier.as_ref().is_some_and(|m| m.3);

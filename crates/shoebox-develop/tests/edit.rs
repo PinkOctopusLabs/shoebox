@@ -6,17 +6,22 @@ use shoebox_develop::cpu::gamut;
 use shoebox_develop::edit::{
     EditDoc, EditError, FileRef, PROCESS_VERSION, Profile, SCHEMA, Settings, Source, WbMode,
 };
+use shoebox_develop::lens::VERSION as LENS_VERSION;
 use shoebox_develop::standard::STANDARD_VERSION;
 
 /// The render hash of `s` as `hash_of` builds it, with the output gamut
-/// step's version `gamut` (None: left out) and Standard's `standard`.
-fn hash_with(s: &Settings, gamut: Option<u32>, standard: Option<u32>) -> String {
+/// step's version `gamut` (None: left out), Standard's `standard` and lens
+/// corrections' `lens`.
+fn hash_with(s: &Settings, gamut: Option<u32>, standard: Option<u32>, lens: Option<u32>) -> String {
     let mut v = json!({ "process_version": PROCESS_VERSION, "settings": s.to_value() });
     if let Some(g) = gamut {
         v["gamut"] = json!(g);
     }
     if let Some(k) = standard {
         v["standard"] = json!(k);
+    }
+    if let Some(l) = lens {
+        v["lens"] = json!(l);
     }
     blake3::hash(&serde_json::to_vec(&v).unwrap())
         .to_hex()
@@ -30,17 +35,59 @@ fn standard_carries_its_version_into_the_hash() {
     let got = EditDoc::settings_hash(&s);
     assert_eq!(
         got,
-        hash_with(&s, Some(gamut::VERSION), Some(STANDARD_VERSION))
+        hash_with(
+            &s,
+            Some(gamut::VERSION),
+            Some(STANDARD_VERSION),
+            Some(LENS_VERSION)
+        )
     );
-    assert_ne!(got, hash_with(&s, Some(gamut::VERSION), None));
+    assert_ne!(
+        got,
+        hash_with(&s, Some(gamut::VERSION), None, Some(LENS_VERSION))
+    );
     // A bump of Standard's version changes the hash.
     assert_ne!(
         got,
-        hash_with(&s, Some(gamut::VERSION), Some(STANDARD_VERSION + 1))
+        hash_with(
+            &s,
+            Some(gamut::VERSION),
+            Some(STANDARD_VERSION + 1),
+            Some(LENS_VERSION)
+        )
     );
     let mut m = s.clone();
     m.modules.input_colour.profile = Profile::Matrix;
     assert_ne!(got, EditDoc::settings_hash(&m));
+}
+
+/// Lens corrections are on by default (a raw opens framed as its camera's
+/// JPEG is). Settings are hashed as differences from the defaults, so the
+/// hash carries lens corrections' version while they're on: an edit that
+/// never touched them still goes stale when what they do changes.
+#[test]
+fn lens_corrections_are_on_and_carry_their_version() {
+    let s = Settings::default();
+    assert!(s.modules.lens.enabled);
+    let got = EditDoc::settings_hash(&s);
+    let standard = Some(STANDARD_VERSION);
+    assert_eq!(
+        got,
+        hash_with(&s, Some(gamut::VERSION), standard, Some(LENS_VERSION))
+    );
+    assert_ne!(got, hash_with(&s, Some(gamut::VERSION), standard, None));
+    assert_ne!(
+        got,
+        hash_with(&s, Some(gamut::VERSION), standard, Some(LENS_VERSION + 1))
+    );
+    // Off: no version, and a hash of its own.
+    let mut off = s.clone();
+    off.modules.lens.enabled = false;
+    assert_eq!(
+        EditDoc::settings_hash(&off),
+        hash_with(&off, Some(gamut::VERSION), standard, None)
+    );
+    assert_ne!(EditDoc::settings_hash(&off), got);
 }
 
 /// The output gamut step changes every raw render, whatever the profile,
@@ -63,11 +110,15 @@ fn every_profile_carries_the_output_gamut_version() {
         ("matrix", &matrix),
     ] {
         let got = EditDoc::settings_hash(s);
-        assert_eq!(got, hash_with(s, Some(gamut::VERSION), None), "{name}");
-        assert_ne!(got, hash_with(s, None, None), "{name}");
+        assert_eq!(
+            got,
+            hash_with(s, Some(gamut::VERSION), None, Some(LENS_VERSION)),
+            "{name}"
+        );
+        assert_ne!(got, hash_with(s, None, None, Some(LENS_VERSION)), "{name}");
         assert_ne!(
             got,
-            hash_with(s, Some(gamut::VERSION + 1), None),
+            hash_with(s, Some(gamut::VERSION + 1), None, Some(LENS_VERSION)),
             "{name}: a bump must change the hash"
         );
     }

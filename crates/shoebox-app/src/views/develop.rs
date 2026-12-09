@@ -829,25 +829,13 @@ pub fn run_auto(app: &mut ShoeboxApp) {
         .photo
         .and_then(|id| app.photo(id))
         .and_then(|p| p.meta.exif.iso);
-    let size = if ready.meta.width > 0 {
-        (ready.meta.width, ready.meta.height)
-    } else {
-        (ready.src.rgb.width, ready.src.rgb.height)
-    };
-    let lens = ready.src.lens.as_ref().is_some_and(|shot| {
-        let on = shoebox_develop::edit::LensCorrection {
-            enabled: true,
-            ..Default::default()
-        };
-        shoebox_develop::lens::grid(shot, &on, size.0, size.1).is_some()
-    });
     // AI denoise from the chosen ISO (Settings → Raw), for raw data only.
     let ai_from = app
         .settings
         .ai_denoise_from_iso
         .filter(|_| ready.src.referred == cpu::Referred::Scene && ready.meta.is_mosaic());
     edit(app, "auto", "Auto".into(), |s| {
-        *s = shoebox_develop::auto::settings(s, &stats, iso, lens, ai_from);
+        *s = shoebox_develop::auto::settings(s, &stats, iso, ai_from);
     });
 }
 

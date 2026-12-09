@@ -469,7 +469,7 @@ fn run_one(
         s.modules.input_colour.profile = Profile::Standard;
         s
     };
-    let a = auto::settings(&base, &stats, inp.iso, src.lens.is_some(), None);
+    let a = auto::settings(&base, &stats, inp.iso, None);
     let auto_ev = a.modules.exposure.ev as f32;
     let (auto_full, _) = render_as(inp, &src, &a);
     if (auto_full.width, auto_full.height) != (w, h) {

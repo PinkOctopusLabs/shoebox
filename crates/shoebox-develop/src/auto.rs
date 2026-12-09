@@ -40,8 +40,9 @@
 //!   the person chooses, AI denoise instead, with only a little of the
 //!   classic luminance noise reduction.
 //! - Dehaze only when the photo measures hazy.
-//! - Lens corrections on when there's a profile.
-//! - The input colour is left as the person has it.
+//! - The input colour and lens corrections are left as the person has
+//!   them (lens corrections are on by default; Auto turning them on would
+//!   change the framing).
 
 use serde::{Deserialize, Serialize};
 
@@ -203,9 +204,9 @@ fn quantile(v: &[f32], q: f32) -> f32 {
 
 /// Measure a raw photo: its statistics and Auto's exposure for it.
 pub fn measure(raw: &RawImage, src: &Demosaiced, shot: &Shot) -> Stats {
-    // As Auto renders it: lens corrections on (as Auto turns them on where
-    // there's a profile: their vignetting brightens the corners), and
-    // Standard's colour and curve (named, not left to the default).
+    // As the photo opens: lens corrections on (their vignetting brightens
+    // the corners), and Standard's colour and curve (both named, not left
+    // to the defaults).
     let mut s = Settings::default();
     s.modules.lens.enabled = true;
     s.modules.input_colour.profile = Profile::Standard;
@@ -362,17 +363,11 @@ pub fn measure(raw: &RawImage, src: &Demosaiced, shot: &Shot) -> Stats {
 const LUMINANCE_UNDER_AI: f64 = 10.0;
 
 /// `base` with Auto's settings: exposure, noise reduction, sharpening,
-/// dehaze, Smart Lighting and (with `lens`) lens corrections. `ai_from`:
+/// dehaze and Smart Lighting. `ai_from`:
 /// AI denoise for photos of at least this ISO (raw photos only: callers
 /// pass None for others; an unknown ISO never qualifies). The input colour
 /// is left as it is.
-pub fn settings(
-    base: &Settings,
-    s: &Stats,
-    iso: Option<u32>,
-    lens: bool,
-    ai_from: Option<u32>,
-) -> Settings {
+pub fn settings(base: &Settings, s: &Stats, iso: Option<u32>, ai_from: Option<u32>) -> Settings {
     let mut out = base.clone();
     let finite = |v: f32| if v.is_finite() { f64::from(v) } else { 0.0 };
     let ai = matches!((iso, ai_from), (Some(iso), Some(from)) if iso >= from);
@@ -393,7 +388,6 @@ pub fn settings(
     out.modules.sharpening.masking = 20.0;
     out.modules.dehaze.amount = round(((finite(s.haze) - HAZE_FROM) * 100.0).clamp(0.0, 30.0), 1.0);
     out.modules.smart_lighting.strength = round(finite(s.smart_lighting), 1.0);
-    out.modules.lens.enabled = lens;
     out
 }
 

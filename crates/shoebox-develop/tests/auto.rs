@@ -512,7 +512,7 @@ fn fog_goes_to_its_key() {
         },
     );
     assert!((s.exposure_ev - s.key_ev).abs() <= 0.3, "{s:?}");
-    let out = settings(&Settings::default(), &s, Some(100), false, None);
+    let out = settings(&Settings::default(), &s, Some(100), None);
     assert!(out.modules.dehaze.amount > 0.0, "{s:?}");
 }
 
@@ -527,7 +527,7 @@ fn clear_skies_get_no_dehaze() {
         (0.5, Some((0.02, 2f32.powf(2.8)))),
     ] {
         let s = auto(&sky_scene(share, 1.0, cloud), sky_shot());
-        let out = settings(&Settings::default(), &s, Some(100), false, None);
+        let out = settings(&Settings::default(), &s, Some(100), None);
         assert_eq!(
             out.modules.dehaze.amount, 0.0,
             "sky {share}, cloud {cloud:?}: {s:?}"
@@ -641,7 +641,7 @@ fn degenerate_frames_stay_finite() {
                 s.dark_share,
             ];
             assert!(fields.iter().all(|v| v.is_finite()), "{shot:?}: {s:?}");
-            let out = settings(&Settings::default(), &s, Some(100), false, None);
+            let out = settings(&Settings::default(), &s, Some(100), None);
             let ev = out.modules.exposure.ev;
             assert!((-3.0..=3.0).contains(&ev), "{shot:?}: {ev} {s:?}");
             assert!(out.modules.smart_lighting.strength.is_finite());
@@ -693,21 +693,20 @@ fn stats() -> Stats {
 
 #[test]
 fn settings_follow_the_stats() {
-    let s = settings(&Settings::default(), &stats(), Some(100), false, None);
+    let s = settings(&Settings::default(), &stats(), Some(100), None);
     assert_eq!(s.modules.exposure.ev, 1.0);
     assert_eq!(s.modules.noise_reduction.luminance, 0.0);
     assert_eq!(s.modules.noise_reduction.chroma, 20.0);
     assert_eq!(s.modules.dehaze.amount, 0.0);
     assert_eq!(s.modules.smart_lighting.strength, 0.0);
-    assert!(!s.modules.lens.enabled);
     // Exposure rounded to 0.05 and clamped to ±3; Smart Lighting from the
-    // stats; more noise reduction at high ISO; haze; a lens profile.
+    // stats; more noise reduction at high ISO; haze.
     let ev = |e: f32| {
         let st = Stats {
             exposure_ev: e,
             ..stats()
         };
-        settings(&Settings::default(), &st, None, false, None)
+        settings(&Settings::default(), &st, None, None)
             .modules
             .exposure
             .ev
@@ -722,14 +721,15 @@ fn settings_follow_the_stats() {
         haze: 0.85,
         ..stats()
     };
-    let s = settings(&Settings::default(), &st, Some(6400), true, None);
+    let s = settings(&Settings::default(), &st, Some(6400), None);
     assert_eq!(s.modules.smart_lighting.strength, 12.0);
     assert_eq!(s.modules.noise_reduction.luminance, 40.0);
     assert!(s.modules.noise_reduction.chroma > 40.0);
     assert_eq!(s.modules.dehaze.amount, 15.0);
     assert_eq!(s.modules.highlights_shadows.shadows, 0.0);
-    assert!(s.modules.lens.enabled);
-    // It keeps what it doesn't set, the input colour included.
+    // It keeps what it doesn't set, the input colour and lens corrections
+    // included (on by default; turned off, Auto doesn't turn them back on
+    // and change the framing).
     for profile in [
         Profile::Standard,
         Profile::Matrix,
@@ -739,10 +739,14 @@ fn settings_follow_the_stats() {
         let mut base = Settings::default();
         base.modules.colour.saturation = 30.0;
         base.modules.input_colour.profile = profile;
-        let out = settings(&base, &st, None, false, None);
+        let out = settings(&base, &st, None, None);
         assert_eq!(out.modules.colour.saturation, 30.0);
         assert_eq!(out.modules.input_colour, base.modules.input_colour);
+        assert!(out.modules.lens.enabled);
     }
+    let mut off = Settings::default();
+    off.modules.lens.enabled = false;
+    assert!(!settings(&off, &st, None, None).modules.lens.enabled);
 }
 
 /// AI denoise from a chosen ISO: on at or above it, with the classic
@@ -750,7 +754,7 @@ fn settings_follow_the_stats() {
 /// without a known ISO.
 #[test]
 fn ai_denoise_from_iso() {
-    let at = |iso, from| settings(&Settings::default(), &stats(), iso, false, from);
+    let at = |iso, from| settings(&Settings::default(), &stats(), iso, from);
     let s = at(Some(6400), Some(3200));
     assert!(s.modules.denoise_ai.enabled);
     assert_eq!(s.modules.denoise_ai.strength, 100.0);
@@ -776,6 +780,6 @@ fn ai_denoise_from_iso() {
     // Below the ISO it leaves a strength set by hand alone.
     let mut base = Settings::default();
     base.modules.denoise_ai.strength = 60.0;
-    let s = settings(&base, &stats(), Some(200), false, Some(3200));
+    let s = settings(&base, &stats(), Some(200), Some(3200));
     assert_eq!(s.modules.denoise_ai, base.modules.denoise_ai);
 }

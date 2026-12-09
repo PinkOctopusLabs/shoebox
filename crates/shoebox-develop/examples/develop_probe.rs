@@ -105,7 +105,7 @@ fn main() {
             let iso = std::env::var("SHOEBOX_ISO")
                 .ok()
                 .and_then(|v| v.parse().ok());
-            s = shoebox_develop::auto::settings(&s, &stats, iso, src.lens.is_some(), None);
+            s = shoebox_develop::auto::settings(&s, &stats, iso, None);
             println!("auto: {shot:?} {stats:?}");
             println!("      {}", s.to_value());
         }
