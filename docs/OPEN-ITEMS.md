@@ -186,6 +186,15 @@ Small known defects.
   note where the camera records it, and leave compensation out in Manual
   without it). Source:
   DECISIONS "Standard look and Auto exposure from the photo".
+- [ ] **Soft proofing to a space wider than the screen clips on screen.**
+  With soft proofing on, a raw's colour is compressed into the proof space
+  only, so the proof shows the export. Proofing Adobe RGB or ProPhoto on a
+  P3 screen (or P3 on an sRGB one) skips the screen's own compression, so
+  colours the screen can't show clip per channel there, as every render
+  did before the output gamut step. Possible fix: compress into the screen
+  after the proof when the proof space isn't inside it. S. Source:
+  DECISIONS "Standard look and Auto exposure from the photo" (gamut at the
+  output); the final review of the Standard branch.
 - [ ] **Undoing a re-export inside the library may be refused** (found
   2026-11-28, not yet tried in the app). The app uses the system Trash, and
   `undo_plan` refuses any batch with a system-Trash step ("use Finder's
@@ -228,6 +237,14 @@ Defaults that are guesses so far.
   - Smart Lighting where the scene needs it, at most 25.
   - Negative compensation counts a quarter less in dim scenes (settled at
     0.25 by the tune).
+  - **A lead: raw-clipped pixels in the clipping budget.** Pixels at the
+    sensor's saturation count towards the highlights' 99th and 99.9th
+    percentiles, so an underexposed frame with 0.1% or more raw-clipped
+    pixels can be lifted only about +0.9 EV. Leaving raw-clipped pixels
+    out of the percentiles (or out of the lift cap) might recover some of
+    the D3200's capped pairs without clipping more than the JPEGs. Worth
+    one `--auto-only` run of the yardstick. Source: the final review of
+    the Standard branch (2026-12-09).
 
   Checks: "Standard and Auto on varied raws", "Auto on the 30". Source:
   DECISIONS "Auto", "Standard look and Auto exposure from the photo".
@@ -446,6 +463,18 @@ Defaults that are guesses so far.
   Source: DECISIONS "Standard look and Auto exposure from the photo";
   `tests/gamut.rs` (the display transform turns a bright saturated orange
   from Oklab 55° to 69.5° before gamut compression).
+- [ ] **Auto doesn't read a DNG's BaselineExposure.** The design spec
+  (§2, the target) says the scene-brightness estimate is off by up to
+  about ±0.5–1 EV between cameras, and that "a DNG's BaselineExposure
+  corrects it where present". That wasn't built: no code reads the tag
+  for Auto. So for a DNG whose maker sets BaselineExposure, the dim and
+  bright biases can be off by that offset: with +0.5 (raw data half a
+  stop darker than its ISO suggests) the scene reads half a stop dimmer
+  than it was. The tuning set has no camera DNGs to tune it on. S–M
+  (read IFD 0's BaselineExposure where the develop thread reads the raw's
+  EXIF, and add it to EV100). Source: the design spec
+  (`docs/superpowers/specs/2026-12-09-standard-look-and-auto-exposure-design.md`);
+  the final review of the Standard branch.
 - [ ] **Face- or subject-aware exposure.** Auto weights the frame's centre,
   not people. Vision's faces (as Smart Lighting's Face uses) or the subject
   mask could weight the key. M. Source: the design spec's non-goals

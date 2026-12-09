@@ -7,9 +7,11 @@
 // highlights and shadows, clarity: `cpu::maps`) → local adjustments
 // (`cpu::layers`, masks from `mask`) → look (colour, black and
 // white: `cpu::look`) → display transform → camera match look → look
-// (`.cube`: `cube::Stage`) → tone curve → soft proof (into
-// an export space, clipped, back: `cpu::Proof`) → output space and sRGB
-// transfer curve.
+// (`.cube`: `cube::Stage`) → tone curve → output gamut compression
+// (`cpu::gamut`, scene-referred sources only: into the proof space when
+// soft proofing, else into the output space) → soft proof (into an export
+// space, clipped, back: `cpu::Proof`) → output space and sRGB transfer
+// curve.
 //
 // OUT_FORMAT is replaced with the output texture's format when the
 // pipeline is built (rgba32float for read-back, rgba16float for display).
@@ -101,7 +103,7 @@ struct Params {
 };
 
 const GAMUT_SLACK: f32 = 2e-3;
-// The bisection in `standard` (`look::GAMUT_STEPS`).
+// The bisections in `standard` and `gamut_compress` (`look::GAMUT_STEPS`).
 const GAMUT_STEPS: i32 = 16;
 
 @group(0) @binding(0) var src: texture_2d<f32>;

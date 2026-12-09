@@ -2,9 +2,11 @@
 //! (scene-referred sources) only; a finished image is never touched.
 //!
 //! Its tone is the display transform's curve made steeper by [`CONTRAST`]
-//! (mid grey stays where it is); its colour is added by later stages.
-//! Everything that tunes Standard lives here, and [`STANDARD_VERSION`] goes
-//! into the render hash so a change re-renders Standard photos.
+//! (mid grey stays where it is); its colour is [`Colour`], an Oklab stage
+//! of its own right after the colour matrix, before the person's colour
+//! tools. Everything that tunes Standard lives here, and
+//! [`STANDARD_VERSION`] goes into the render hash so a change re-renders
+//! Standard photos.
 
 use crate::cpu::look::{self, LAB_TO_LMS, LMS_TO_LAB};
 use crate::cpu::{Referred, mul3};
@@ -54,8 +56,10 @@ pub const SKY: (f32, f32, f32) = (235.0, 40.0, 0.0);
 
 /// Standard's colour: muted colours gain chroma (less for skin), skies turn
 /// by [`SKY`]'s turn (none as tuned), all in Oklab on scene-linear
-/// Rec.2020. The GPU packs these fields into its uniforms and does exactly
-/// what [`Colour::apply`] does.
+/// Rec.2020. The GPU packs the tuned fields (gain to sky) into its uniforms
+/// (`std0`–`std3`) and does exactly what [`Colour::apply`] does; for
+/// `to_lms` and `from_lms` it uses the look's matrices (`p.lms*`,
+/// `p.inv*`), the same `look::lms_matrices`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Colour {
     pub gain: f32,

@@ -341,7 +341,7 @@ Auto is an ordinary partial preset applied when a photo is first opened, so ever
 | Input colour | Left as it is (Standard by default) |
 | White balance | As shot |
 | Exposure | From the photo: its brightness, how bright the scene was (EV100 from shutter, aperture and ISO) and the photographer's exposure compensation |
-| Local tone (Smart Lighting) | Only where the scene needs it: from how far the highlight cap held exposure back (backlit scenes) and how much of the frame is dark; 0 when neither is significant, at most 25. A spot-weighted mode biases it towards a box you drag or a detected face |
+| Local tone (Smart Lighting) | Only where the scene needs it: from how far the highlights held exposure below its target (backlit scenes, underexposed frames with bright highlights) and how much of the frame is dark; 0 when neither is significant, at most 25. A spot-weighted mode biases it towards a box you drag or a detected face |
 | Dehaze | Off unless measured haze passes a threshold |
 | Denoise | Classic tier with strength scaled by ISO; AI tier queued above an ISO you choose |
 | Display transform | Default sigmoid |

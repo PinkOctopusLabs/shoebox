@@ -3550,6 +3550,13 @@ library), and the app's `merge` and `views::merge`.
   exposure, and the stacks' capture-time rule needs them, so it never
   joins its sources by time (the catalog keeps merges apart too). The
   orientation is IFD 0's: 1.
+- **Nor the exposure compensation** (added 2026-12-09, with Auto from the
+  photo): ExposureBiasValue is left out of every merge's DNG (HDR, focus,
+  panorama: they share `merge::dng`). Auto takes compensation as the
+  photographer's intent, and some cameras write a bracket's offset there;
+  the reference of an even bracket is its darker middle frame, so an HDR
+  would open two stops dark. A merge is no one exposure, so it carries no
+  compensation (`tests/merge.rs`).
 - **The record** of what it was made from: in the DNG's XMP
   (`shoebox:Merge`, the kind, and `shoebox:Sources`, a sequence of file
   names and BLAKE3s, in namespace
@@ -3785,9 +3792,10 @@ is HDR's.
   side of 6048×4032 (0.9%). Keeping the full frame, edges from fewer
   frames, is the open choice.
 - **The result:** a half-float linear DNG as HDR's (`merge::dng`), the
-  cut size, the reference's colour and EXIF (no sub-seconds), record kind
-  `focus`, `<first>-Focus.dng` beside the first frame; `merges::Kind`
-  gains a default (HDR) for the dialog's state. The app's job carries
+  cut size, the reference's colour and EXIF (no sub-seconds; since
+  2026-12-09 no exposure compensation either), record kind `focus`,
+  `<first>-Focus.dng` beside the first frame; `merges::Kind` gains a
+  default (HDR) for the dialog's state. The app's job carries
   `focus::Options` beside HDR's; the status bar says "Stacking focus".
 - **Timings,** 10 × 24 MP (6048×4032, a synthetic stack from
   `examples/focus_probe.rs`: near to far, 0.3% breathing a frame, blur up
@@ -4821,7 +4829,7 @@ Design and plan: `docs/superpowers/specs/2026-12-09-standard-look-and-auto-expos
 and `docs/superpowers/plans/` (same name).
 
 A Z f NEF in Develop looked washed out beside the camera's own JPEG (the
-library's preview). Measured on one pair (a clear sky over a harbour,
+library's preview). Measured on one pair (a clear sky,
 f/16, 1/125 s, ISO 100), in CIELAB on the middle 70% of the frame:
 
 | | Median L | L at 5% | L span 5–95% | Sky chroma | Foliage chroma |
@@ -4903,7 +4911,8 @@ embedded JPEG for it.
   - Without EV100 (no aperture or exposure time, a scan) the key goes to
     mid grey, with the compensation still applied.
   - A merge carries its reference frame's EXIF, in whose units its data
-    is.
+    is, without its exposure compensation (a bracket's offset is no
+    photographer's intent; "Photo merges: groundwork").
 - **Highlights:** the brightest channel after the inset is held to a
   clipping budget (its 99th and 99.9th percentiles as shown). Past it,
   half the excess is held back, at most 1.5 EV.
@@ -4917,7 +4926,9 @@ embedded JPEG for it.
   never picks Camera match.
 - **Smart Lighting** only where the scene needs it. It's set from two
   signals:
-  - how far the highlight cap held exposure back (backlit scenes);
+  - how far exposure ended below its target, `max(0, target − exposure)`,
+    after the soft hold and the lift cap (backlit scenes, and underexposed
+    frames whose highlights keep them down);
   - the centre-weighted share of dark pixels at the final exposure,
     ignoring pixels at the noise floor (a black frame gets none). This
     signal is weighed down for dim scenes and for negative compensation.
@@ -4962,7 +4973,8 @@ Converter couldn't convert were skipped.
   - `NOISE_FLOOR` 2⁻¹² of raw white;
   - `SL_MAX` 25 (40 at first);
   - `HAZE_FROM` 0.70 (0.25).
-- `cpu/gamut.rs`: knee 0.9 of the boundary, limit 1.5, power 1.2.
+- `cpu/gamut.rs`: knee 0.9 of the boundary, limit 1.5, power 1.2;
+  `VERSION` 1.
 - `STANDARD_VERSION` stays 1. No Standard render was released before the
   tune, so v1 is the tuned look.
 
@@ -4990,6 +5002,10 @@ Converter couldn't convert were skipped.
   - The 93 Z f pairs with compensation: 60.2%.
   - Auto clips more than 0.5% past the JPEG in 4.7% of pairs.
   - Smart Lighting is on in 44% of pairs. No real pair gets Dehaze.
+    (Measured before the final review, when the hold signal was only the
+    soft cap's half of the excess. It now follows the spec, the whole
+    hold-back after the lift cap, so underexposed frames the lift cap
+    holds down get more, at most 25. Not re-run on the pairs.)
   - Constants alone top out at about 55% (cameras equal) and 62%
     (pooled).
   - The camera's own exposure plus a fixed +0.58 EV scores 80.3% (68.8%
@@ -5037,6 +5053,12 @@ gentler highlight shoulder in Standard".
 - **The yardstick's limits:** the Z f's pairs without Active D-Lighting
   are all on one firmware (1.20), and the cameras spread wider than the
   band.
+- **A DNG's BaselineExposure isn't read** (the spec has it correct the
+  scene's brightness): a DNG's dim and bright biases can be off by it.
+- **Soft proofing to a space wider than the screen** clips per channel on
+  screen: the proof skips the screen's compression.
+- **Raw-clipped pixels count towards the clipping budget**, which may hold
+  some underexposed frames down (a lead to try with the yardstick).
 - Not left open: the compensation ease at night, settled at 0.25.
 
 ### What the default change does
@@ -5045,14 +5067,23 @@ gentler highlight shoulder in Standard".
   the defaults, so every raw edit without a profile of its own renders in
   Standard now. There's one user, so no migration. Auto's numbers in old
   edits stay as they are.
-- **The render hash carries `STANDARD_VERSION`** whenever the profile is
-  Standard. So:
-  - edited raws' previews refresh;
+- **The render hash carries two versions:** the output gamut step's
+  (`cpu::gamut::VERSION`) in every edit, whatever its profile, and
+  `STANDARD_VERSION` whenever the profile is Standard. The gamut step
+  changes Matrix, Camera match and DCP renders too, so without its version
+  an explicit Camera match or DCP edit would render differently under the
+  same hash. So:
+  - every edited raw's preview refreshes once, explicit Camera match and
+    DCP edits included;
   - their exports and Photos pushes show as stale, which is true: they no
     longer match;
-  - JPEG edits show stale once too (the hash changed, though Standard
-    doesn't apply to them), and re-exporting gives the same pixels;
-  - a later re-tune bumps the version the same way.
+  - a later re-tune bumps the version it changes (Standard's constants,
+    or the gamut step's knee, limit, power or method) the same way.
+    `tests/standard.rs` snapshots both sets of constants with their
+    versions, and fails when a constant moves without its version;
+  - the hash sees the settings, not the source, so JPEG edits show stale
+    too, now and on every later bump of either version, though neither
+    step applies to them; re-exporting gives the same pixels.
 - **AI masks re-run once on raws.** Finders, faces and Lens Blur's depth
   see the picture with Standard's colour, and their stored results are
   keyed by that picture.
@@ -5063,6 +5094,45 @@ gentler highlight shoulder in Standard".
   The person had none.
 - **Merge DNGs and linear-DNG exports:** their previews render at the
   defaults, so they get Standard.
+
+### Cost
+
+`benches/pipeline.rs` once on this Mac (2026-12-09, the branch's last
+commit; synthetic 24 MP raw, means), beside the earlier figures ("Golden
+images and benchmarks", "Phase 2, second chunk", "Phase 2, third
+chunk"):
+
+| Benchmark | Earlier | Now |
+|---|---|---|
+| decode 24 MP | 28 ms | 28.4 ms |
+| demosaic RCD to proxy | 187 ms | 186.3 ms |
+| demosaic RCD full | 187 ms | 182.3 ms |
+| proxy render (frame + apply), CPU | 55 ms | 207.5 ms |
+| local maps (frame, cache miss) | 9 ms | 8.6 ms |
+| detail stage at proxy (CPU) | 29 ms | 29.5 ms |
+| export resize to 2048 (Lanczos) | 23 ms | 21.4 ms |
+| export JPEG encode 24 MP | 184 ms | 182.9 ms |
+
+- **Only the CPU proxy render moved**, and not all of that is this
+  branch: the 55 ms is from 2026-10-20, before lens grids, local
+  adjustments and the rest. Split once by switching the two steps off in
+  the frame (`apply` only, best of 10): Matrix without the gamut step
+  70 ms, Matrix with it 154 ms, Standard without it 96 ms, Standard with
+  it (the default) 204 ms. So Standard's colour costs about 26 ms a CPU
+  proxy render, and the gamut step up to about 85–110 ms.
+- **That synthetic is the gamut step's worst case.** Its raw counts are
+  equal in every channel, so the as-shot balance makes it a strong
+  magenta: 84% of its pixels are past the knee and take the bisection.
+  In a photo only colours past the knee (0.9 of the boundary, saturated
+  ones) take it; the rest leave after one check. Real photos weren't
+  timed.
+- **Where it shows:** the CPU pipe renders previews and exports (a
+  24 MP export is about five proxy renders). The live view is the GPU
+  pass, held to the CPU within 1e-4 and not benchmarked here.
+- **A saved bench baseline must be saved again** after this merges
+  (`cargo bench -p shoebox-develop --bench pipeline -- --save-baseline
+  main`): against one saved before it, `examples/bench_check.rs` fails
+  the proxy render.
 
 ### Docs updated
 
