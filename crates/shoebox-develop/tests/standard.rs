@@ -29,7 +29,9 @@ fn grey_card(level: f32) -> shoebox_decode::raw::RawImage {
 fn standards_curve_is_steeper_and_keeps_grey() {
     let d = DisplayTransform::default();
     let (plain, std) = (Curve::new(&d, 0.0), Curve::new(&d, standard::CONTRAST));
-    assert!((std.slope() - plain.slope() * 2f32.powf(0.35)).abs() < 1e-6);
+    assert!(
+        (std.slope() - plain.slope() * 2f32.powf(standard::CONTRAST as f32 / 100.0)).abs() < 1e-6
+    );
     // Mid grey stays mid grey; the curve rises everywhere.
     assert!((std.apply(0.18).powf(2.2) - 0.18).abs() < 1e-3);
     let mut last = 0.0;
@@ -44,7 +46,7 @@ fn standards_curve_is_steeper_and_keeps_grey() {
 #[test]
 fn contrast_is_an_offset_from_standards() {
     let d = DisplayTransform {
-        contrast: -35.0,
+        contrast: -standard::CONTRAST,
         ..Default::default()
     };
     let back = Curve::new(&d, standard::CONTRAST);
@@ -189,9 +191,15 @@ fn skin_gains_less_than_foliage() {
 }
 
 #[test]
-fn skies_turn_a_little_towards_blue() {
+fn skies_turn_by_the_sky_turn() {
+    // A coloured sky at the window's centre turns by most of SKY's turn
+    // (none as tuned: the cameras disagreed), never more.
     let (_, sky) = effect(from_oklab(0.6, 0.05, 235.0));
-    assert!((3.0..=5.0 + 1e-3).contains(&sky), "sky turned {sky}");
+    let turn = standard::SKY.2;
+    assert!(
+        (0.6 * turn - 1e-3..=turn + 1e-3).contains(&sky),
+        "sky turned {sky}"
+    );
     let (_, green) = effect(from_oklab(0.6, 0.05, 150.0));
     assert!(green.abs() < 0.1, "green turned {green}");
     println!("sky turn {sky}, green {green}");

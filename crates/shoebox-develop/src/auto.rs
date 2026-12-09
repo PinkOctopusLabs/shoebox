@@ -50,12 +50,14 @@ use shoebox_decode::raw::RawImage;
 
 /// The clipping budget: the brightest channel's 99th percentile may be
 /// shown at most this (2.2-encoded display value; Standard's curve gives
-/// it 3.6 stops above mid grey)...
+/// it 3.5 stops above mid grey)...
 ///
 /// Start value: 0.99, not the 0.96 first planned. At 0.96 (2.7 stops above
 /// grey) a 2% window four stops up held a daylight scene about 0.6 stops
 /// dark, which the anti-goals forbid; at 0.99 the same window holds it
-/// about 0.25 (`tests/auto.rs`).
+/// about 0.25 (`tests/auto.rs`). Kept by the tune on real pairs: Auto
+/// already clips less than the cameras' JPEGs, and a larger budget would
+/// buy brightness only with more clipping.
 pub const CLIP_99: f32 = 0.99;
 /// ...and its 99.9th percentile at most this (Standard: 4.0 stops above
 /// grey, its white point). Start value: 0.995, with [`CLIP_99`] moved.
@@ -63,29 +65,48 @@ pub const CLIP_999: f32 = 0.995;
 /// The brightness bias: up to this many stops brighter for very bright
 /// scenes, ramped in smoothly between these EV100s of the key (sunlit
 /// snow and sand are 15–16)...
+///
+/// Tuned on three cameras' raw + JPEG pairs (`examples/standard_probe.rs`):
+/// the ramp starts at 14 (from 14.5), where bright beach and snow scenes
+/// begin; earlier starts helped the Sony's beaches but took the Z f's
+/// pairs without Active D-Lighting further from their JPEGs.
 pub const BRIGHT: f32 = 1.0;
-pub const BRIGHT_FROM: f32 = 14.5;
+pub const BRIGHT_FROM: f32 = 14.0;
 pub const BRIGHT_AT: f32 = 17.0;
 /// ...and up to this many darker for dim ones, fully at `DIM_AT` (a
-/// street at night) and none from `DIM_FROM` (a lit interior).
+/// street at night) and none from `DIM_FROM` (open shade, an overcast
+/// evening). Tuned: 11 (from 7); lit interiors (7–9) now render a little
+/// under mid grey, as the cameras' JPEGs show them.
 pub const DIM: f32 = 1.0;
 pub const DIM_AT: f32 = 2.0;
-pub const DIM_FROM: f32 = 7.0;
+pub const DIM_FROM: f32 = 11.0;
 /// How much less negative compensation counts where the scene is dim
-/// (0: at full weight everywhere, to start).
-pub const EC_EASE_WHEN_DIM: f32 = 0.0;
+/// (0: at full weight everywhere). Tuned: 0.25 (from 0); the pairs with
+/// compensation came nearer their JPEGs (52.7% → 60.2% within ±0.5 EV):
+/// at night the camera's meter already renders dark, so dialled-in
+/// negative compensation darkens less than its value.
+pub const EC_EASE_WHEN_DIM: f32 = 0.25;
 /// The soft cap holds exposure back by at most this many stops.
 pub const MAX_HOLD: f32 = 1.5;
 /// A pixel is dark as shown below this display value (2.2-encoded, about
-/// L* 17; two stops under mid grey through Standard's curve).
+/// L* 17; 1.8 stops under mid grey through Standard's curve).
 pub const DARK_SHOWN: f32 = 0.18;
 /// Pixels below this (of raw white, balanced camera values before the
 /// colour matrix; 12 stops down, about nine under mid grey) are noise or
 /// black, not shadow: they never count as dark, so a black frame gives
 /// Smart Lighting nothing to lift.
 pub const NOISE_FLOOR: f32 = 1.0 / 4096.0;
-/// Smart Lighting's strength at most.
-pub const SL_MAX: f32 = 40.0;
+/// Smart Lighting's strength at most. Tuned: 25 (from 40). At 40 the
+/// Nikons' photos that got it strongly came out 3–7% flatter (L span) than
+/// their JPEGs, Active D-Lighting ones included; at 25, 0–4%, and they
+/// still clip less than the JPEGs.
+pub const SL_MAX: f32 = 25.0;
+/// Dehaze starts at this haze measure (`Stats::haze`), rising 1 a
+/// hundredth to at most 30. Tuned: 0.7 (from 0.25). On the tuning set no
+/// photo was hazy: the measure reaches 0.29–0.53 on clear blue skies with
+/// white cloud and up to 0.69 on pale water and thin cloud, where Dehaze
+/// darkened and turned skies deep blue; synthetic fog measures 0.77.
+pub const HAZE_FROM: f64 = 0.7;
 /// Log luminance's floor (so a black frame stays finite).
 const FLOOR_EV: i32 = -14;
 
@@ -363,7 +384,7 @@ pub fn settings(
     }
     out.modules.sharpening.amount = 30.0;
     out.modules.sharpening.masking = 20.0;
-    out.modules.dehaze.amount = round(((finite(s.haze) - 0.25) * 100.0).clamp(0.0, 30.0), 1.0);
+    out.modules.dehaze.amount = round(((finite(s.haze) - HAZE_FROM) * 100.0).clamp(0.0, 30.0), 1.0);
     out.modules.smart_lighting.strength = round(finite(s.smart_lighting), 1.0);
     out.modules.lens.enabled = lens;
     out

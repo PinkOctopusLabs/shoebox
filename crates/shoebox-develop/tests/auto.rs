@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use shoebox_decode::raw::RawImage;
-use shoebox_develop::auto::{Shot, Stats, measure, settings};
+use shoebox_develop::auto::{SL_MAX, Shot, Stats, measure, settings};
 use shoebox_develop::colour;
 use shoebox_develop::cpu::{self, Demosaiced, MID_GREY, Options, Referred, Rgb};
 use shoebox_develop::edit::{Profile, Settings};
@@ -316,10 +316,10 @@ fn smart_lighting_stays_off_for_an_ordinary_sky() {
 #[test]
 fn smart_lighting_lifts_a_backlit_scene() {
     let s = backlit(32.0);
-    assert!(s.smart_lighting >= 30.0, "{s:?}");
+    assert!(s.smart_lighting >= 0.75 * SL_MAX, "{s:?}");
     // Held back by a stop and a half: the full amount.
     let s = backlit(1024.0);
-    assert!(s.smart_lighting >= 39.0, "{s:?}");
+    assert!(s.smart_lighting >= 0.975 * SL_MAX, "{s:?}");
 }
 
 #[test]
@@ -350,7 +350,7 @@ fn smart_lighting_rises_with_deep_shadow_in_daylight() {
     // The highlight cap is not what lifts it.
     assert!(s.target_ev - s.highlights_ev < 0.5, "held: {s:?}");
     assert!(s.dark_share > 0.3, "{s:?}");
-    assert!(s.smart_lighting >= 20.0, "{s:?}");
+    assert!(s.smart_lighting >= 0.5 * SL_MAX, "{s:?}");
 }
 
 /// Half the frame in deep shadow (0.06x grey), half in sun.
@@ -409,7 +409,7 @@ fn smart_lighting_from_the_hold_alone() {
     );
     assert!(s.target_ev - s.exposure_ev >= 1.25, "held: {s:?}");
     assert!(s.dark_share < 0.2, "{s:?}");
-    assert!(s.smart_lighting >= 30.0, "{s:?}");
+    assert!(s.smart_lighting >= 0.75 * SL_MAX, "{s:?}");
 }
 
 #[test]
@@ -623,7 +623,7 @@ fn settings_follow_the_stats() {
     assert_eq!(ev(f32::NAN), 0.0);
     let st = Stats {
         smart_lighting: 12.4,
-        haze: 0.4,
+        haze: 0.85,
         ..stats()
     };
     let s = settings(&Settings::default(), &st, Some(6400), true, None);

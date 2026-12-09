@@ -16,7 +16,13 @@ pub const STANDARD_VERSION: u32 = 1;
 
 /// Standard's extra display-transform contrast, in the contrast slider's
 /// units (the slope at grey scales by `2^(CONTRAST / 100)`).
-pub const CONTRAST: f64 = 35.0;
+///
+/// Tuned on three cameras' raw + JPEG pairs (`examples/standard_probe.rs`):
+/// 50, not the 35 it started at, which left the Z f's pairs without Active
+/// D-Lighting (whose JPEGs are the camera's own contrast) 7% flatter than
+/// their JPEGs; at 50 they are within 2%, and the cameras' median L span
+/// ratios are 1.01–1.07.
+pub const CONTRAST: f64 = 50.0;
 
 /// Whether Standard applies: the profile is Standard and the source is a
 /// scene-referred one (a raw).
@@ -33,14 +39,21 @@ pub const DARK: (f32, f32) = (0.0, 0.25);
 /// Oklab L: the gain falls to none towards and past white.
 pub const LIGHT: (f32, f32) = (0.9, 1.2);
 /// Skin: hue centre, half-width (Oklab degrees), share of the gain kept.
-pub const SKIN: (f32, f32, f32) = (50.0, 35.0, 0.4);
-/// Sky: hue centre, half-width, turn towards blue (degrees).
-pub const SKY: (f32, f32, f32) = (235.0, 40.0, 5.0);
+/// Tuned: 0.45 (from 0.4) centres the cameras' skin chroma on their JPEGs'
+/// and keeps skin's whole gain under the 1.25 `tests/standard.rs` holds it
+/// to.
+pub const SKIN: (f32, f32, f32) = (50.0, 35.0, 0.45);
+/// Sky: hue centre, half-width, turn towards blue (degrees). Tuned: no
+/// turn. A turn brought both Nikons' skies towards their JPEGs but took the
+/// Sony's away (at 5°: D3200 −4.1° → −1.7°, Z f −2.4° → −0.1°, NEX-3
+/// +0.5° → +2.5°), and the spec turns skies only where the cameras agree.
+/// The window stays so a later tune can turn them.
+pub const SKY: (f32, f32, f32) = (235.0, 40.0, 0.0);
 
 /// Standard's colour: muted colours gain chroma (less for skin), skies turn
-/// a little towards blue, all in Oklab on scene-linear Rec.2020. The GPU
-/// packs these fields into its uniforms and does exactly what
-/// [`Colour::apply`] does.
+/// by [`SKY`]'s turn (none as tuned), all in Oklab on scene-linear
+/// Rec.2020. The GPU packs these fields into its uniforms and does exactly
+/// what [`Colour::apply`] does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Colour {
     pub gain: f32,
