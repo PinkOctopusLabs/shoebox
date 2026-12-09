@@ -619,6 +619,10 @@ pub struct Bracket {
     pub seed: u64,
     pub datetime: &'static str,
     pub subsec: &'static str,
+    /// The exposure compensation recorded (ExposureBiasValue, an SRational
+    /// in EV), as cameras that write a bracket's offset there do; None
+    /// leaves the tag out.
+    pub bias: Option<(i32, i32)>,
 }
 
 impl Bracket {
@@ -633,6 +637,7 @@ impl Bracket {
             seed: 1,
             datetime: "2026:10:22 14:30:00",
             subsec: "10",
+            bias: None,
         }
     }
 
@@ -683,6 +688,7 @@ impl Bracket {
                 serial: "7654321",
             }),
             exposure: Some(((2f64.powf(self.ev) * 4000.0).round() as u32, 1_000_000)),
+            bias: self.bias,
             ..Dng::new(self.width, self.height)
         };
         let gain = 2f64.powf(self.ev);

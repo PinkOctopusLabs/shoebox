@@ -360,9 +360,11 @@ impl Record {
 }
 
 /// The DNG of a merge: [`crate::encode::float_dng`] with the reference's
-/// colour, its EXIF (sub-seconds left out: the merge is no one exposure,
-/// and doesn't stack with its sources by time), a 256-pixel thumbnail and
-/// a 1024-pixel JPEG preview rendered at the code defaults, and `record`.
+/// colour, its EXIF (sub-seconds and exposure compensation left out: the
+/// merge is no one exposure, doesn't stack with its sources by time, and
+/// carries no photographer's compensation for Auto), a 256-pixel thumbnail
+/// and a 1024-pixel JPEG preview rendered at the code defaults, and
+/// `record`.
 pub fn dng(m: &Merged, record: &Record) -> Result<Vec<u8>> {
     let (w, h) = (m.rgb.width, m.rgb.height);
     let mut meta = m.meta.clone();
@@ -404,6 +406,10 @@ pub fn dng(m: &Merged, record: &Record) -> Result<Vec<u8>> {
         x.sub_sec_time = None;
         x.sub_sec_time_original = None;
         x.sub_sec_time_digitized = None;
+        // Nor the reference's exposure compensation: some cameras write a
+        // bracket's offset there, and Auto would take it as intent (an
+        // HDR of an even bracket would open two stops dark).
+        x.exposure_bias = None;
         // The pixels are upright; IFD 0 says so.
         x.orientation = None;
         md

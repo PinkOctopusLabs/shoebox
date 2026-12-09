@@ -960,7 +960,7 @@ fn prepare(
     });
     // For Auto (when preparing for Develop): how the photo was taken, from
     // its EXIF (an HDR merge carries its reference frame's, in whose units
-    // its data is).
+    // its data is, without its exposure compensation).
     let shot = long_edge.map(|_| {
         let info = shoebox_core::exif::read(&bytes);
         shoebox_develop::auto::Shot {

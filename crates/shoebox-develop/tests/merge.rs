@@ -335,10 +335,15 @@ fn merges_refuse_what_they_cannot_merge() {
 }
 
 /// A merged result without running a merge: a fixture's colour and EXIF,
-/// and an image with a band of light four times the sensor's white.
+/// and an image with a band of light four times the sensor's white. The
+/// reference recorded −2 EV of compensation, as cameras that write a
+/// bracket's offset there do for its darker frames.
 fn merged(dir: &Path) -> merge::Merged {
     let p = dir.join("ref.dng");
-    let b = Bracket::new(96, 64, 0.0);
+    let b = Bracket {
+        bias: Some((-2, 1)),
+        ..Bracket::new(96, 64, 0.0)
+    };
     std::fs::write(&p, b.write()).unwrap();
     let s = merge::load(&Input::new(&p, 1), &AtomicBool::new(false)).unwrap();
     let mut rgb = cpu::Rgb::new(96, 64);
@@ -408,6 +413,16 @@ fn a_float_dng_keeps_light_beyond_white() {
     );
     assert!(md.exif.exposure_time.is_some() && md.exif.lens_model.is_some());
     assert!(md.exif.sub_sec_time_original.is_none());
+    // Nor the reference's exposure compensation: a merge is no one
+    // exposure, and Auto would take the bracket's offset as intent.
+    let source_bias = m.metadata.as_ref().and_then(|s| s.exif.exposure_bias);
+    assert_eq!(source_bias.map(|r| (r.n, r.d)), Some((-2, 1)));
+    assert!(
+        md.exif.exposure_bias.is_none(),
+        "{:?}",
+        md.exif.exposure_bias
+    );
+    assert_eq!(shoebox_core::exif::exposure_bias(&bytes), None);
     // The record, in XMP.
     let xmp = String::from_utf8_lossy(&bytes);
     assert!(xmp.contains(merge::XMP_NS));
