@@ -29,9 +29,10 @@
 //!   `highlights_ev` (at 0 when that's negative), so Auto never brightens
 //!   a frame into clipping it didn't have.
 //!
-//! The constants are start values (2026-12-09), chosen so the synthetic
-//! scenes of `tests/auto.rs` come out right; the yardstick
-//! (`examples/standard_probe.rs`) tunes them on real raw + JPEG pairs.
+//! The constants started (2026-12-09) as values that bring the synthetic
+//! scenes of `tests/auto.rs` out right, and were then tuned on three
+//! cameras' raw + JPEG pairs with the yardstick
+//! (`examples/standard_probe.rs`); each says what the tune did.
 //!
 //! The rest of Auto:
 //! - Noise reduction by ISO; light capture sharpening (raw files are soft
@@ -52,15 +53,18 @@ use shoebox_decode::raw::RawImage;
 /// shown at most this (2.2-encoded display value; Standard's curve gives
 /// it 3.5 stops above mid grey)...
 ///
-/// Start value: 0.99, not the 0.96 first planned. At 0.96 (2.7 stops above
-/// grey) a 2% window four stops up held a daylight scene about 0.6 stops
-/// dark, which the anti-goals forbid; at 0.99 the same window holds it
-/// about 0.25 (`tests/auto.rs`). Kept by the tune on real pairs: Auto
-/// already clips less than the cameras' JPEGs, and a larger budget would
-/// buy brightness only with more clipping.
+/// Start value: 0.99, not the 0.96 first planned. On Standard's tuned curve
+/// 0.96 is 2.6 stops above grey, and a 2% window four stops up holds a
+/// daylight scene about 0.75 stops dark, which the anti-goals forbid; at
+/// 0.99 the same window holds it about 0.3 (`tests/auto.rs`). (The choice
+/// was made on the first curve, CONTRAST 35: 2.7 stops, 0.6 and 0.25.)
+/// Kept by the tune on real pairs: Auto already clips less than the
+/// cameras' JPEGs, and a larger budget would buy brightness only with more
+/// clipping.
 pub const CLIP_99: f32 = 0.99;
-/// ...and its 99.9th percentile at most this (Standard: 4.0 stops above
-/// grey, its white point). Start value: 0.995, with [`CLIP_99`] moved.
+/// ...and its 99.9th percentile at most this (Standard's curve: 4.1 stops
+/// above grey, about where it reaches white). Start value: 0.995, with
+/// [`CLIP_99`] moved.
 pub const CLIP_999: f32 = 0.995;
 /// The brightness bias: up to this many stops brighter for very bright
 /// scenes, ramped in smoothly between these EV100s of the key (sunlit

@@ -124,7 +124,12 @@ fn srgb(rgb: [u8; 3], scale: f32) -> [f32; 3] {
 
 /// Chroma ratio and hue move (degrees) of `Colour::apply` on `p`.
 fn effect(p: [f32; 3]) -> (f32, f32) {
-    let (a, b) = (oklab(p), oklab(Colour::new().apply(p)));
+    effect_with(&Colour::new(), p)
+}
+
+/// [`effect`] with another `Colour`.
+fn effect_with(c: &Colour, p: [f32; 3]) -> (f32, f32) {
+    let (a, b) = (oklab(p), oklab(c.apply(p)));
     (b[1] / a[1], dh(a[2], b[2]))
 }
 
@@ -203,6 +208,37 @@ fn skies_turn_by_the_sky_turn() {
     let (_, green) = effect(from_oklab(0.6, 0.05, 150.0));
     assert!(green.abs() < 0.1, "green turned {green}");
     println!("sky turn {sky}, green {green}");
+}
+
+/// The sky turn's mechanism at a turn (SKY is tuned to none): with the 5°
+/// it started at, a coloured sky turns 3–5° towards blue, less towards the
+/// window's edge, a near-neutral blue barely, and nothing outside the
+/// window or grey moves.
+#[test]
+fn a_sky_turn_turns_skies_only() {
+    let c = Colour {
+        sky: (235.0, 40.0, 5.0),
+        ..Colour::new()
+    };
+    let (_, sky) = effect_with(&c, from_oklab(0.6, 0.05, 235.0));
+    assert!((3.0..=5.0 + 1e-3).contains(&sky), "sky turned {sky}");
+    let (_, edge) = effect_with(&c, from_oklab(0.6, 0.05, 265.0));
+    assert!(
+        edge > 0.0 && edge < sky,
+        "edge turned {edge} (centre {sky})"
+    );
+    let (_, faint) = effect_with(&c, from_oklab(0.6, 0.005, 235.0));
+    assert!(faint.abs() < 0.5, "near-neutral blue turned {faint}");
+    for h in [150.0, 50.0, 330.0] {
+        let (_, other) = effect_with(&c, from_oklab(0.6, 0.05, h));
+        assert!(other.abs() < 0.1, "hue {h} turned {other}");
+    }
+    for i in 0..100 {
+        let v = 0.001 * 1.1f32.powi(i);
+        let lab = oklab(c.apply([v; 3]));
+        assert!(lab[1] < 1e-4, "grey {v}: {lab:?}");
+    }
+    println!("sky {sky}, edge {edge}, near-neutral {faint}");
 }
 
 #[test]

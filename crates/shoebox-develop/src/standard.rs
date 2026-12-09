@@ -40,8 +40,10 @@ pub const DARK: (f32, f32) = (0.0, 0.25);
 pub const LIGHT: (f32, f32) = (0.9, 1.2);
 /// Skin: hue centre, half-width (Oklab degrees), share of the gain kept.
 /// Tuned: 0.45 (from 0.4) centres the cameras' skin chroma on their JPEGs'
-/// and keeps skin's whole gain under the 1.25 `tests/standard.rs` holds it
-/// to.
+/// and keeps skin's whole gain under the spec's 1.25
+/// (`tests/standard.rs`), but only just: light skin reaches ×1.237 and dark
+/// skin ×1.247. Any change to [`GAIN`], [`ROLL`] or the Oklab constants
+/// must check that bound again.
 pub const SKIN: (f32, f32, f32) = (50.0, 35.0, 0.45);
 /// Sky: hue centre, half-width, turn towards blue (degrees). Tuned: no
 /// turn. A turn brought both Nikons' skies towards their JPEGs but took the

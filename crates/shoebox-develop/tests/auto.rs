@@ -204,6 +204,43 @@ fn a_little_white_cloud_doesnt_hold_daylight_dark() {
     assert!(s.exposure_ev >= -0.3, "window: {s:?}");
 }
 
+/// The stop numbers `auto.rs`'s docs give for the clipping budget and the
+/// dark threshold, on Standard's curve as tuned.
+#[test]
+fn the_budget_sits_where_its_docs_say() {
+    let curve = shoebox_develop::cpu::Curve::new(
+        &shoebox_develop::edit::DisplayTransform::default(),
+        shoebox_develop::standard::CONTRAST,
+    );
+    // Stops above mid grey at which the curve shows `v` (it only rises).
+    let at = |v: f32| {
+        let (mut lo, mut hi) = (-12.0f32, 8.0f32);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if curve.apply(0.18 * 2f32.powf(mid)) < v {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    };
+    use shoebox_develop::auto::{CLIP_99, CLIP_999, DARK_SHOWN};
+    for (v, stops) in [
+        (CLIP_99, 3.5),
+        (CLIP_999, 4.1),
+        (DARK_SHOWN, -1.8),
+        (0.96, 2.6),
+    ] {
+        let got = at(v);
+        println!("{v} shown at {got:+.3} stops");
+        assert!(
+            (got - stops).abs() <= 0.05,
+            "{v}: {got} stops, docs say {stops}"
+        );
+    }
+}
+
 #[test]
 fn two_stops_under_comes_up_two() {
     let s = auto(
@@ -254,7 +291,7 @@ fn a_low_key_interior_stays_dark() {
 #[test]
 fn an_underexposed_frame_never_lifts_past_its_highlights() {
     // The sky two stops under with a 2% window at 4× grey in the raw: the
-    // key wants +2.1, the window allows +1.6.
+    // key wants +2.1, the window allows +1.5.
     let s = auto(
         &sky_scene(0.5, 0.25, Some((0.02, 16.0))),
         Shot {

@@ -1004,6 +1004,49 @@ fn local_layers() -> Vec<shoebox_develop::edit::Local> {
     ]
 }
 
+/// Standard's sky turn on the GPU as on the CPU. SKY is tuned to no turn,
+/// so the frame is given the 5° it started at; the turn must change the
+/// synthetic image's blues for the check to mean anything.
+#[test]
+fn a_sky_turn_matches_the_cpu() {
+    let Some((device, queue)) = headless() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let raw = zf();
+    let src = Demosaiced::new(
+        synthetic(160, 120),
+        [1.1425778, 1.0, 1.7753916],
+        shoebox_develop::cpu::Referred::Scene,
+    );
+    let mut s = Settings::default();
+    s.modules.input_colour.profile = shoebox_develop::edit::Profile::Standard;
+    let plain = cpu::frame(&raw, &src, &s, &Options::default());
+    let mut f = plain.clone();
+    f.display.standard = Some(shoebox_develop::standard::Colour {
+        sky: (235.0, 40.0, 5.0),
+        ..shoebox_develop::standard::Colour::new()
+    });
+    let pipe = Pipe::new(&device, Output::Rgba32Float).unwrap();
+    let gsrc = pipe.upload(&device, &queue, &src.rgb);
+    for display in [true, false] {
+        let want = cpu::apply(&src.rgb, &f, display);
+        let (turned, _) = max_diff(&want, &cpu::apply(&src.rgb, &plain, display));
+        assert!(turned > 1e-3, "display {display}: the turn changed nothing");
+        let got = pipe.render(&device, &queue, &gsrc, &f, display).unwrap();
+        let (d, at) = max_diff(&want, &got);
+        let scale = if display {
+            1.0
+        } else {
+            want.data.iter().fold(1.0f32, |m, v| m.max(v.abs()))
+        };
+        assert!(
+            d / scale <= 1e-4,
+            "display {display}: differs by {d} at pixel {at} (scale {scale})"
+        );
+    }
+}
+
 /// Greys have no chroma to gain or turn: Standard hands them back as they
 /// came, on the GPU as on the CPU.
 #[test]
