@@ -1266,8 +1266,6 @@ impl Settings {
     }
 }
 
-/// The settings that decide the rendered image: all but Guided upright's
-/// guides (the rotation and perspective they gave are what's rendered).
 /// The hash behind [`EditDoc::render_hash`]: the process version, Standard's
 /// own version while the profile is Standard, and the rendered settings.
 fn hash_of(process_version: u32, s: &Settings) -> String {
@@ -1283,6 +1281,8 @@ fn hash_of(process_version: u32, s: &Settings) -> String {
     blake3::hash(&bytes).to_hex().to_string()
 }
 
+/// The settings that decide the rendered image: all but Guided upright's
+/// guides (the rotation and perspective they gave are what's rendered).
 fn rendered(s: &Settings) -> Value {
     let mut v = s.to_value();
     let empty = match v.get_mut("geometry") {
