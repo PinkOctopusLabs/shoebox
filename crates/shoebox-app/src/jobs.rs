@@ -1091,6 +1091,12 @@ impl Library {
         self.commands.clone()
     }
 
+    /// Commands waiting for the library worker (from the app and from any
+    /// thread with a [`Self::sender`]).
+    pub fn queued(&self) -> usize {
+        self.commands.len()
+    }
+
     pub fn send(&self, c: LibraryCommand) {
         if let LibraryCommand::Download(paths) = c {
             let _ = self.downloads.send(paths);

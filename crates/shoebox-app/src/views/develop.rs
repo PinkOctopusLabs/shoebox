@@ -379,6 +379,12 @@ impl State {
     }
 }
 
+/// Hand the edit being made to the catalog and write it out now, staying
+/// on it (before a restart).
+pub fn save_now(app: &mut ShoeboxApp) {
+    keep(app, true);
+}
+
 /// Leave the photo being edited: hand its edit to the catalog and write
 /// it out now.
 pub fn leave(app: &mut ShoeboxApp) {

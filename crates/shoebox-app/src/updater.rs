@@ -3,7 +3,9 @@
 //! Info.plist; this loads the framework at runtime, starts Sparkle's standard
 //! updater (scheduled background checks plus Shoebox > Check for Updates…)
 //! and holds a relaunch back while the library worker is handling a command,
-//! so an update never interrupts a file operation.
+//! so an update never interrupts a file operation. An update downloaded to
+//! install on quit is the app's to announce (`ready`): the top bar's Restart
+//! to update installs it now (`restart`).
 //!
 //! Without the framework (`cargo run`, tests) or the public key, nothing
 //! happens. On Linux there is no updater.
@@ -57,6 +59,43 @@ pub fn check_now() {
     mac::check_now();
 }
 
+/// The version of an update that's downloaded and waiting to install when
+/// Shoebox quits, if there is one.
+pub fn ready() -> Option<String> {
+    if let Some(v) = FAKE.with_borrow(|f| f.as_ref().map(|f| f.0.clone())) {
+        return Some(v);
+    }
+    #[cfg(target_os = "macos")]
+    return mac::ready();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// Install the waiting update now and relaunch into it. The caller makes
+/// sure nothing is left to save and no file operation is running.
+pub fn restart() {
+    if let Some(f) = FAKE.with_borrow_mut(Option::take) {
+        (f.1)();
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    mac::restart();
+}
+
+type Fake = (String, Box<dyn Fn()>);
+
+thread_local! {
+    /// An update tests pretend is ready, and what restarting does instead.
+    static FAKE: std::cell::RefCell<Option<Fake>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Pretend update `version` is downloaded, on this thread; `restart` runs
+/// in place of the relaunch (tests).
+#[doc(hidden)]
+pub fn fake_ready(version: &str, restart: Box<dyn Fn()>) {
+    FAKE.set(Some((version.to_owned(), restart)));
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::cell::RefCell;
@@ -76,6 +115,9 @@ mod mac {
         _delegate: Retained<Delegate>,
         /// Sparkle's "go ahead and relaunch", held while the worker is busy.
         relaunch: Option<RcBlock<dyn Fn()>>,
+        /// A downloaded update that installs on quit: its version, and
+        /// Sparkle's "install it now and relaunch".
+        ready: Option<(String, RcBlock<dyn Fn()>)>,
     }
 
     thread_local! {
@@ -112,6 +154,36 @@ mod mac {
                     tracing::info!("update ready: relaunching when the current operation finishes");
                 }
                 Bool::new(postpone)
+            }
+
+            /// An update downloaded to install on quit: Shoebox announces it
+            /// (Restart to update) instead of Sparkle reminding later. It
+            /// still installs on quit if nobody restarts.
+            #[unsafe(method(updater:willInstallUpdateOnQuit:immediateInstallationBlock:))]
+            fn will_install_on_quit(
+                &self,
+                _updater: &AnyObject,
+                item: &AnyObject,
+                install: &Block<dyn Fn()>,
+            ) -> Bool {
+                // SAFETY: SUAppcastItem's `displayVersionString`, an NSString.
+                let version: Option<Retained<NSString>> =
+                    unsafe { msg_send![item, displayVersionString] };
+                let version = version.map_or_else(String::new, |v| v.to_string());
+                let handled = STATE.with_borrow_mut(|s| match s {
+                    Some(s) => {
+                        s.ready = Some((version.clone(), install.copy()));
+                        s.ctx.request_repaint();
+                        true
+                    }
+                    None => false,
+                });
+                if handled {
+                    tracing::info!(
+                        "update {version} downloaded: installs on quit, or on Restart to update"
+                    );
+                }
+                Bool::new(handled)
             }
 
             /// A test feed (`SHOEBOX_UPDATE_FEED`), else Info.plist's.
@@ -182,6 +254,7 @@ mod mac {
             controller,
             _delegate: delegate,
             relaunch: None,
+            ready: None,
         }));
     }
 
@@ -257,6 +330,21 @@ mod mac {
         unsafe {
             let _: () = msg_send![&*c, checkForUpdates: Option::<&AnyObject>::None];
         }
+    }
+
+    pub fn ready() -> Option<String> {
+        STATE.with_borrow(|s| Some(s.as_ref()?.ready.as_ref()?.0.clone()))
+    }
+
+    pub fn restart() {
+        // Out of the RefCell first: Sparkle calls the delegate back. Kept, so
+        // the update is still offered if the app doesn't quit after all
+        // (Sparkle allows calling it again).
+        let Some((version, install)) = STATE.with_borrow(|s| s.as_ref()?.ready.clone()) else {
+            return;
+        };
+        tracing::info!("installing update {version} and relaunching");
+        install.call(());
     }
 
     pub fn tick(ctx: &egui::Context, working: bool) {

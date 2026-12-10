@@ -26,13 +26,13 @@ they're run now, together, before the release. This file is the runbook.
   references. darktable, RawTherapee, Preview, Photos and Finder are fine
   where a check asks whether a file opens elsewhere.
 
-**72 checks** (58 carried over, 2 gate verdicts added, 3 for iCloud Photos, 1 for cloud-only raws, 1 for Activity, 1 for Find dates, 3 for
+**73 checks** (58 carried over, 2 gate verdicts added, 3 for iCloud Photos, 1 for cloud-only raws, 1 for Activity, 1 for Find dates, 3 for
 more files, movies and duplicates, 2 for lens corrections, 1 for Standard
-and Auto), plus two already done:
+and Auto, 1 for Restart to update), plus two already done:
 
 | Area | Checks |
 | --- | --- |
-| [1. Library and files](#1-library-and-files) | 10 |
+| [1. Library and files](#1-library-and-files) | 11 |
 | [2. Raw decode and colour](#2-raw-decode-and-colour) | 6 |
 | [3. Develop: tone, colour and effects](#3-develop-tone-colour-and-effects) | 9 |
 | [4. Noise and detail](#4-noise-and-detail) | 3 |
@@ -305,6 +305,19 @@ APFS clone, in folders by shoot.
   writes only to each photo's `.xmp` sidecar, never to the image. Look for
   wrong suggestions, guesses treated as certain, or long silent waits. Only
   you know when your photos were really taken.
+- [ ] **Restart to update** (from 2026-12-10), with the installed app when
+  the next release after 0.4.2 comes out. Leave Shoebox open on a photo in
+  Develop and change a slider; within a day (or at once with Shoebox →
+  Check for Updates…) the top bar shows *Restart to update*. Click it.
+  Passes: Shoebox quits, relaunches as the new version (Settings → Updates
+  shows it), and the photo's last change is in its history. Then try once
+  with an import copying: the button waits, and works when it finishes.
+
+  *What this checks:* Sparkle downloads an update quietly and would install
+  it only when Shoebox quits; the button installs it now and relaunches.
+  It saves the edit being made and waits for the library worker to finish
+  first. The tests stand in for Sparkle, so only a real update shows that
+  Sparkle relaunches into the new version.
 
 ## 2. Raw decode and colour
 

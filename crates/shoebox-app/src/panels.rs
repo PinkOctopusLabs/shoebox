@@ -12,6 +12,41 @@ use crate::jobs::LibraryCommand;
 /// undo at the left, search and filters in the middle, settings and the info
 /// panel at the right. On macOS it is the title bar too: drag it to move the
 /// window, double-click to zoom.
+/// Restart to update, while a downloaded update waits to install.
+fn restart_button(app: &mut ShoeboxApp, ui: &mut egui::Ui, version: &str) {
+    ui.add_space(6.0);
+    let (text, tip) = if app.restarting() {
+        (
+            "Restarting…",
+            "Shoebox restarts once your edits are saved and nothing else is running".to_owned(),
+        )
+    } else if app.copying() {
+        (
+            "Restart to update",
+            format!("Shoebox {version} is ready. Restart once the import finishes."),
+        )
+    } else {
+        (
+            "Restart to update",
+            format!(
+                "Shoebox {version} is downloaded. Restart to finish installing it \
+                 (your edits are saved first); otherwise it installs when you quit."
+            ),
+        )
+    };
+    let button = egui::Button::new(RichText::new(text).color(Color32::WHITE))
+        .fill(ui.visuals().selection.bg_fill);
+    let enabled = !app.restarting() && !app.copying();
+    if ui
+        .add_enabled(enabled, button)
+        .on_hover_text(&tip)
+        .on_disabled_hover_text(&tip)
+        .clicked()
+    {
+        app.restart_for_update();
+    }
+}
+
 pub fn topbar(app: &mut ShoeboxApp, ui: &mut egui::Ui) {
     let bar = ui.max_rect();
     let drag = ui.interact(
@@ -75,6 +110,9 @@ pub fn topbar(app: &mut ShoeboxApp, ui: &mut egui::Ui) {
                 if icons::button(ui, icons::SETTINGS, "Settings", "Settings (⌘,)", false).clicked()
                 {
                     app.open_settings();
+                }
+                if let Some(version) = crate::updater::ready() {
+                    restart_button(app, ui, &version);
                 }
             },
         )

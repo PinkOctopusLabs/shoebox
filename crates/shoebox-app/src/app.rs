@@ -574,6 +574,9 @@ pub struct ShoeboxApp {
     pub(crate) quit_when_stopped: bool,
     /// Quit asked for other than by the menu or the window (tests).
     quit_asked: bool,
+    /// Restart to update was clicked: restart once nothing is left to save
+    /// or running, and since when that's been so.
+    restart: Option<Option<Instant>>,
     pub(crate) org: OrgState,
     pub(crate) history: HistoryState,
     /// Work under way in the background threads (Tasks → Activity).
@@ -780,6 +783,7 @@ impl ShoeboxApp {
             confirm_quit: false,
             quit_when_stopped: false,
             quit_asked: false,
+            restart: None,
             org: OrgState::default(),
             history: HistoryState::default(),
             activity,
@@ -4077,6 +4081,51 @@ impl ShoeboxApp {
         }
     }
 
+    /// Whether an import or an iCloud Photos sync is copying, which a
+    /// restart for an update waits for.
+    pub(crate) fn copying(&self) -> bool {
+        self.import.copying.is_some() || self.icloud.running.is_some()
+    }
+
+    /// Restart to update: save the edit being made, then restart once the
+    /// library worker has written it and has nothing else to do.
+    pub(crate) fn restart_for_update(&mut self) {
+        if crate::updater::ready().is_none() || self.copying() {
+            return;
+        }
+        views::develop::save_now(self);
+        self.restart = Some(None);
+    }
+
+    /// Whether Restart to update is waiting to restart.
+    pub fn restarting(&self) -> bool {
+        self.restart.is_some()
+    }
+
+    /// Restart once the library worker has been idle, with nothing queued,
+    /// for a moment (it takes a command off the queue just before it says
+    /// it's working).
+    fn tick_restart(&mut self, ctx: &egui::Context) {
+        const IDLE: Duration = Duration::from_millis(300);
+        let Some(since) = self.restart else { return };
+        let idle = !crate::jobs::working() && self.library.queued() == 0 && !self.copying();
+        match since {
+            _ if !idle => {
+                self.restart = Some(None);
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            None => {
+                self.restart = Some(Some(Instant::now()));
+                ctx.request_repaint_after(IDLE);
+            }
+            Some(t) if t.elapsed() < IDLE => ctx.request_repaint_after(IDLE - t.elapsed()),
+            Some(_) => {
+                self.restart = None;
+                crate::updater::restart();
+            }
+        }
+    }
+
     /// Quit as the menu's Quit does (tests).
     #[doc(hidden)]
     pub fn ask_quit(&mut self) {
@@ -4701,6 +4750,7 @@ impl eframe::App for ShoeboxApp {
         self.tick_people();
         self.tick_picker(&ctx);
         self.tick_quit(&ctx);
+        self.tick_restart(&ctx);
         self.tick_idle(&ctx);
         crate::updater::tick(&ctx, crate::jobs::working());
         self.handle_keys(&ctx);

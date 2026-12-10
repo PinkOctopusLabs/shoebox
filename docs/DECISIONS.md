@@ -439,6 +439,16 @@ single cost.
   nothing links against Sparkle; Linux has none.
 - A relaunch to finish an update waits while the library worker is handling
   a command (`jobs::working()`), so it never cuts a file operation short.
+- (2026-12-10) An update downloaded to install on quit gave no sign it was
+  there. Now Shoebox takes it from Sparkle (`willInstallUpdateOnQuit`, so
+  Sparkle doesn't remind on its own) and the top bar shows **Restart to
+  update**. A click saves the edit being made, waits until the library
+  worker has been idle with nothing queued for 300 ms (it takes a command
+  off the queue just before it marks itself working), then calls Sparkle's
+  install-and-relaunch. While an import or an iCloud Photos sync copies,
+  the button waits. Ignored, the update still installs on quit. The tests
+  stand in for Sparkle (`updater::fake_ready`); a real update is a manual
+  check.
 - `scripts/release-macos.sh <version>` bumps the version, tests, builds,
   notarizes, writes and signs the appcast, then tags, pushes and publishes
   the GitHub release. Run by hand; nothing releases on push.

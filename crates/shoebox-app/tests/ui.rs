@@ -5767,6 +5767,84 @@ fn develop_guided_upright_follows_drawn_lines() {
     assert_eq!(h.state().view_name(), shoebox_app::app::View::Develop);
 }
 
+/// A downloaded update: Restart to update appears in the top bar, and
+/// clicking it right after an edit writes the edit to the library before
+/// it restarts.
+#[test]
+fn restart_to_update_saves_the_edit_first() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("lib");
+    std::fs::create_dir_all(&root).unwrap();
+    let img = shoebox_fixtures::jpeg(&shoebox_fixtures::scene(11, 600, 400), 90).unwrap();
+    std::fs::write(root.join("a.jpg"), img).unwrap();
+    let p = paths(t.path(), std::slice::from_ref(&root));
+    let mut h = harness(p, egui::vec2(1400.0, 1400.0));
+    settle(&mut h, Duration::from_secs(60));
+    assert!(
+        h.query_by_label("Restart to update").is_none(),
+        "no update yet"
+    );
+    h.get_by_label("a.jpg").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::D);
+    wait_for(&mut h, Duration::from_secs(30), "develop", |a| {
+        a.develop_ready()
+    });
+    h.run_steps(3);
+    // Exposure, from its slider's rail.
+    let row = h.query_all_by_label("Exposure").last().unwrap().rect();
+    let rail = egui::pos2(row.right() + 30.0, row.center().y);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(rail));
+    h.run_steps(1);
+    h.event(button(rail, true));
+    h.event(button(rail, false));
+    h.run_steps(2);
+    let ev = h
+        .state()
+        .develop_doc()
+        .unwrap()
+        .settings()
+        .modules
+        .exposure
+        .ev;
+    assert_ne!(ev, 0.0);
+
+    // An update is ready; restarting reads the edit file as it is then.
+    let edit = root.join(".shoebox/edits/a.jpg.json");
+    let found: Rc<Cell<Option<Option<f64>>>> = Rc::new(Cell::new(None));
+    let (f, file) = (found.clone(), edit.clone());
+    shoebox_app::updater::fake_ready(
+        "9.9.9",
+        Box::new(move || {
+            let saved = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|j| shoebox_develop::edit::EditDoc::from_json(&j).ok())
+                .map(|d| d.settings().modules.exposure.ev);
+            f.set(Some(saved));
+        }),
+    );
+    h.run_steps(2);
+    snapshot(&mut h, "restart-to-update");
+    h.get_by_label("Restart to update").click();
+    h.run_steps(2);
+    assert!(h.state().restarting());
+    assert!(h.query_by_label("Restarting…").is_some());
+    let seen = found.clone();
+    wait_for(&mut h, Duration::from_secs(20), "the restart", |_| {
+        seen.get().is_some()
+    });
+    assert_eq!(found.get(), Some(Some(ev)), "written before the restart");
+    assert!(!h.state().restarting());
+}
+
 /// Match Total Exposures and the reference view: a's Exposure raised in
 /// Develop, then matched onto b (taken with the same settings, so it gets
 /// the same Exposure); Shift-R makes a the reference, and moving to b
