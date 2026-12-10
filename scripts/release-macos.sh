@@ -7,12 +7,15 @@
 #
 # Environment:
 #   SIGN_IDENTITY   required: "Developer ID Application: Name (TEAMID)"
-#   NOTARY_PROFILE  required: a `xcrun notarytool store-credentials` profile
+#   NOTARY_PROFILE  required: a `xcrun notarytool store-credentials` profile, best
+#                   made from an App Store Connect API key (--key, --key-id,
+#                   --issuer), which doesn't expire
 #   SPARKLE_ACCOUNT Keychain account of the EdDSA update key (default "shoebox",
 #                   made with: "$(scripts/fetch-sparkle.sh)/bin/generate_keys" --account shoebox)
 #   SKIP_TESTS=1    skip the local fmt/clippy/test run (CI runs them anyway)
 #
-# Nothing is pushed until the app is built, notarized and its appcast signed.
+# Nothing is committed until the notary profile and the update key are checked,
+# and nothing is pushed until the app is built, notarized and its appcast signed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -36,6 +39,13 @@ git fetch --quiet origin main
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "main isn't origin/main"
 ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || die "$TAG already exists"
 gh auth status >/dev/null 2>&1 || die "gh isn't signed in"
+
+# Apple's notary service accepts the profile. Keychain profiles have gone
+# missing between releases, and finding out at notarization leaves the release
+# commit behind.
+NOTARY_CHECK="$(xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" 2>&1)" ||
+  die "notarytool can't use the profile $NOTARY_PROFILE: $(grep -m1 -i error <<<"$NOTARY_CHECK" || tail -1 <<<"$NOTARY_CHECK")
+  remake it: xcrun notarytool store-credentials $NOTARY_PROFILE --key <AuthKey_….p8> --key-id <Key ID> --issuer <Issuer ID>"
 
 # The update key in the Keychain is the one the app checks against.
 SPARKLE="$(scripts/fetch-sparkle.sh)"
