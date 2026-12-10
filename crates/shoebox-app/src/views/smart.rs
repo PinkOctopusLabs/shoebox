@@ -238,7 +238,7 @@ pub fn on_photo(
             && let Some(pos) = r.interact_pointer_pos()
         {
             app.develop.smart.drag = Some(Drag::Move(map.to_units(pos)));
-            app.develop.last_step_done();
+            app.develop.drag_began("smart-spot");
         }
         if r.dragged()
             && let Some(pos) = r.interact_pointer_pos()
@@ -270,7 +270,7 @@ pub fn on_photo(
             .on_hover_cursor(egui::CursorIcon::Grab);
         if r.drag_started() {
             app.develop.smart.drag = Some(Drag::Corner(k));
-            app.develop.last_step_done();
+            app.develop.drag_began("smart-spot");
         }
         if r.dragged()
             && let Some(pos) = r.interact_pointer_pos()
@@ -304,7 +304,7 @@ pub fn on_photo(
             && target.contains(pos)
         {
             app.develop.smart.drag = Some(Drag::New(map.to_units(pos)));
-            app.develop.last_step_done();
+            app.develop.drag_began("smart-spot");
         }
         if photo.dragged()
             && let Some(pos) = photo.interact_pointer_pos()

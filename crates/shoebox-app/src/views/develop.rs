@@ -75,6 +75,10 @@ pub struct State {
     /// length after it: more changes to the same setting fold into that
     /// step rather than adding lines.
     last: Option<(&'static str, usize)>,
+    /// What the last drag on the photo moved (a hash of the tool's name
+    /// for it): dragging the same thing again folds into its step
+    /// (`drag_began`).
+    dragged: Option<u64>,
     pub compare: Compare,
     /// Where the split's divider is, as a fraction of the image's width
     /// (0: not moved yet, the middle).
@@ -243,11 +247,27 @@ impl State {
         self.frame.as_ref().map_or(0, |f| f.layers.list.len())
     }
 
-    /// The next change is a step of its own (a new drag, stroke or mask),
+    /// The next change is a step of its own (a new stroke, mask or spot),
     /// not folded into the last.
     pub(super) fn last_step_done(&mut self) {
         self.last = None;
+        self.dragged = None;
         self.rotating = None;
+    }
+
+    /// A drag on the photo begins, moving `what` (the Smart Lighting box,
+    /// a mask's part, a spot's end, a guide). Dragging the same thing as
+    /// the last drag is more of the same change, so it folds into that
+    /// step, as a slider's second drag does (DECISIONS "History: one line
+    /// per setting"), unless anything else changed in between; anything
+    /// else is a step of its own.
+    pub(super) fn drag_began(&mut self, what: impl std::hash::Hash) {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let h = BuildHasherDefault::<DefaultHasher>::default().hash_one(what);
+        if self.dragged != Some(h) {
+            self.last_step_done();
+        }
+        self.dragged = Some(h);
     }
 }
 
@@ -432,6 +452,7 @@ pub fn edit_loaded(
     app.develop.auto_due = json.is_none() && copy == shoebox_core::edits::MAIN;
     app.develop.doc = Some(doc);
     app.develop.last = None;
+    app.develop.dragged = None;
 }
 
 impl State {

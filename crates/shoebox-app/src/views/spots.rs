@@ -373,7 +373,7 @@ pub fn on_photo(
                 select = Some(i);
             }
             if resp.drag_started() {
-                app.develop.last_step_done();
+                app.develop.drag_began(("spot", i, end == End::Source));
             }
             if resp.dragged()
                 && let Some(p) = resp.interact_pointer_pos()

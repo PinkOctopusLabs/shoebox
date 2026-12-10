@@ -1748,6 +1748,16 @@ because each is an action of its own; a preset's Amount slider folds into
 the preset it scales. The tone curve counts as one setting, so dragging
 several points is one line.
 
+Drags on the photo follow the same rule (2026-12-10). They used to start a
+step each, so nudging the Smart Lighting box into place filled the list
+with "Move Smart Lighting spot". Now dragging the same thing as the last
+drag folds into its step (`State::drag_began`): the Smart Lighting box (its
+corners, moving it, drawing a new one), one mask part's handles, one spot or
+its source, one guide's ends. Crop already worked this way. Another thing,
+or any other change in between, starts a new step; adding something (a
+stroke, a spot, a guide, a mask, a picked colour) is always a step of its
+own.
+
 ## Theme and text size (2026-10-21)
 
 egui's defaults (12.5 pt text, 18 px rows, 3 px between rows) felt cramped

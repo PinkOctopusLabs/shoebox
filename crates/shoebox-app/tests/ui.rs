@@ -4718,6 +4718,25 @@ fn develop_local_adjustments() {
     h.key_press(egui::Key::O);
     h.run_steps(2);
 
+    // Dragging the same part again folds into its step.
+    drag(
+        &mut h,
+        photo.center() + egui::vec2(80.0, 0.0),
+        egui::vec2(0.0, 40.0),
+        egui::Modifiers::NONE,
+    );
+    let l = locals(&h);
+    let shoebox_develop::edit::Part::Known(p) = &l[0].mask.parts[0] else {
+        panic!()
+    };
+    let shoebox_develop::edit::Shape::Radial { centre: down, .. } = p.shape else {
+        panic!("{:?}", p.shape)
+    };
+    assert!(down[1] > centre[1] + 0.02, "moved down: {down:?}");
+    let doc = h.state().develop_doc().unwrap();
+    assert_eq!(doc.history().len(), steps + 1);
+    assert_eq!(doc.history().last().unwrap().label, "Move radial gradient");
+
     // A brush mask: paint a stroke, then erase part of it.
     h.get_by_label("New mask").click();
     h.run_steps(2);
@@ -4876,10 +4895,18 @@ fn develop_smart_lighting_spot() {
     assert_eq!(label(&h), (steps + 1, "Move Smart Lighting spot".into()));
     snapshot(&mut h, "develop-smart-spot");
 
-    // A drag outside the box draws a new one.
+    // Dragging it again is more of the same change: it folds into that step.
+    drag(&mut h, at([moved[2], moved[3]]), egui::vec2(-30.0, -20.0));
+    let again = smart(&h).spot.unwrap();
+    assert!(again[2] < moved[2] - 0.01, "{again:?}");
+    assert_eq!(label(&h), (steps + 1, "Move Smart Lighting spot".into()));
+
+    // A drag outside the box draws a new one: the same setting, so the
+    // same step.
     drag(&mut h, at([0.05, 0.05]), egui::vec2(80.0, 60.0));
     let drawn = smart(&h).spot.unwrap();
     assert!(drawn[0] < 0.08 && drawn[2] < 0.3, "{drawn:?}");
+    assert_eq!(label(&h).0, steps + 1);
 
     // Face: nothing like one here, and it says so.
     h.get_by_label("Face").click();
@@ -5209,6 +5236,26 @@ fn develop_spot_removal() {
     assert!(moved[0].dest[0] < s[0].dest[0] - 0.01, "{:?}", moved[0]);
     assert_eq!(moved[0].source, s[0].source, "the source stays");
     assert_eq!(h.state().develop_doc().unwrap().history().len(), steps + 1);
+
+    // Dragging it again folds into that step.
+    let from = at + egui::vec2(-40.0, 0.0);
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(button(from, true));
+    h.run_steps(1);
+    for k in 1..=4 {
+        h.event(egui::Event::PointerMoved(
+            from + egui::vec2(0.0, 10.0 * k as f32),
+        ));
+        h.run_steps(1);
+    }
+    h.event(button(from + egui::vec2(0.0, 40.0), false));
+    h.run_steps(3);
+    let again = spots(&h);
+    assert!(again[0].dest[1] > moved[0].dest[1] + 0.01, "{:?}", again[0]);
+    let doc = h.state().develop_doc().unwrap();
+    assert_eq!(doc.history().len(), steps + 1);
+    assert_eq!(doc.history().last().unwrap().label, "Move spot 1");
 
     h.key_press(egui::Key::Backspace);
     h.run_steps(3);
@@ -5680,6 +5727,22 @@ fn develop_guided_upright_follows_drawn_lines() {
     assert_eq!(doc.history().len(), steps + 3);
     assert_eq!(doc.history().last().unwrap().label, "Move guide");
     assert!((moved.rotate - g.rotate).abs() < 0.2, "{moved:?}");
+
+    // Its other end: the same guide, so the same step. The other guide's
+    // end is a step of its own.
+    drag(&mut h, at(182.0, -220.0), at(182.0, -250.0));
+    let doc = h.state().develop_doc().unwrap();
+    assert_eq!(doc.history().len(), steps + 3);
+    let end = doc.settings().geometry.guides[0][1];
+    drag(&mut h, at(-268.0, 200.0), at(-268.0, 230.0));
+    let doc = h.state().develop_doc().unwrap();
+    assert_ne!(
+        doc.settings().geometry.guides[0][1],
+        end,
+        "the first guide's end moved"
+    );
+    assert_eq!(doc.history().len(), steps + 4);
+    assert_eq!(doc.history().last().unwrap().label, "Move guide");
 
     // Select the first and remove it: too few guides, no correction.
     let mid = at(-268.0, 0.0);

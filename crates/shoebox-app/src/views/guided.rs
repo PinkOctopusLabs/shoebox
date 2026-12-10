@@ -201,7 +201,7 @@ pub fn on_photo(
                 select = Some(i);
             }
             if r.drag_started() {
-                app.develop.last_step_done();
+                app.develop.drag_began(("guide", i));
             }
             if r.dragged()
                 && let Some(p) = r.interact_pointer_pos()

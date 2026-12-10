@@ -1012,7 +1012,7 @@ pub fn on_photo(
                 }
                 if drag_started(&r) {
                     app.develop.local.drag = Some(h);
-                    app.develop.last_step_done();
+                    app.develop.drag_began(("mask-part", &id, i));
                 }
                 if r.dragged()
                     && let Some(pos) = r.interact_pointer_pos()
@@ -1055,7 +1055,7 @@ pub fn on_photo(
                 }
                 if drag_started(&r) {
                     app.develop.local.drag = Some(h);
-                    app.develop.last_step_done();
+                    app.develop.drag_began(("mask-part", &id, i));
                 }
                 if r.dragged()
                     && let Some(pos) = r.interact_pointer_pos()
